@@ -45,13 +45,15 @@ cat >"$fixture/payload/bashy" <<'EOF'
 printf 'bashy' >>"$FIXTURE/calls"
 printf ' <%s>' "$@" >>"$FIXTURE/calls"
 printf '\n' >>"$FIXTURE/calls"
+ls "$(dirname "$0")" >"$FIXTURE/members"
 EOF
 chmod +x "$fixture/bin/"* "$fixture/payload/bashy"
-touch "$fixture/payload/outpost" "$fixture/payload/bash" "$fixture/payload/sh"
+touch "$fixture/payload/outpost" "$fixture/payload/bash" "$fixture/payload/sh" \
+    "$fixture/payload/bash.real" "$fixture/payload/sh.real"
 case $(uname -s) in Darwin) os=darwin ;; Linux) os=linux ;; esac
 case $(uname -m) in arm64|aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
 asset=bashy-$os-$arch.tar.gz
-tar -czf "$fixture/$asset" -C "$fixture/payload" bashy outpost bash sh
+tar -czf "$fixture/$asset" -C "$fixture/payload" bashy outpost bash sh bash.real sh.real
 checksum=$(if command -v sha256sum >/dev/null; then sha256sum "$fixture/$asset"; else shasum -a 256 "$fixture/$asset"; fi)
 printf '%s  %s\n' "${checksum%% *}" "$asset" >"$fixture/checksums.txt"
 
@@ -66,6 +68,10 @@ installed_dir=$(CDPATH= cd -- "$fixture/install dir" && pwd -P)
 boot_call="sudo <--> <$installed_dir/outpost> <service> <install> <--system>"
 run_install
 [ "$(cat "$fixture/calls")" = "$install_call" ]
+# The Linux launcher/payload pairs reach self install beside bashy.
+for member in bash.real sh.real; do
+    grep -qx "$member" "$fixture/members" || { echo "installer dropped $member" >&2; exit 1; }
+done
 for scope in default system; do
     set -- --service
     if [ "$scope" = system ]; then set -- "$@" --system; fi

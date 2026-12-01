@@ -76,7 +76,10 @@ expected=$(awk -v asset="$asset" '$2==asset {print $1}' "$tmpdir/checksums.txt")
 [ "${#expected}" = 64 ] || { echo 'missing or duplicate archive checksum' >&2; exit 1; }
 if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmpdir/$asset" | awk '{print $1}'); else actual=$(shasum -a 256 "$tmpdir/$asset" | awk '{print $1}'); fi
 [ "$actual" = "$expected" ] || { echo 'archive sha256 mismatch' >&2; exit 1; }
-tar -xzf "$tmpdir/$asset" -C "$tmpdir" bashy outpost bash sh
+# Extract the whole verified archive (as install.ps1 does): on Linux, bash and sh
+# are launchers whose payloads (bash.real, sh.real) ship beside them, and
+# `bashy self install` probes every member before installing the product.
+tar -xzf "$tmpdir/$asset" -C "$tmpdir"
 set -- self install --dir "$INSTALL_DIR"
 if [ "$scope" = --user ]; then
     set -- "$@" --service --user
