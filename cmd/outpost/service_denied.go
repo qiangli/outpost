@@ -45,12 +45,21 @@ func registrationDeniedError(out, target, current, owner, retry string) error {
 			"run this as %s (a service registration can be replaced only by the account that made it, or by an Administrator in an elevated prompt):\n  %s",
 			owner, current, owner, retry)
 	case target != "" && !sameOSUser(target, current):
-		return fmt.Errorf("access denied: you are %s, registering the outpost service to run as %s.\n"+
-			"run this as %s (an account that is not elevated can register only its own service; outpost uses that account's config and pairing):\n  %s",
-			current, target, target, retry)
+		return runAsDeniedError(target, current, retry)
 	}
 	return fmt.Errorf("access denied: the outpost service could not be registered as %s.\n"+
 		"Another account's registration is probably in the way (this account cannot see whose).\n"+
 		"run this as the account that installed outpost first, or from an elevated prompt:\n  %s",
 		current, retry)
+}
+
+// runAsDeniedError is the refusal for registering the service to run as another
+// account from one that is not elevated: Task Scheduler answers access denied,
+// and the fix is to run the same command as that account. installService says
+// it before asking Task Scheduler; registrationDeniedError says it when Task
+// Scheduler answered that way.
+func runAsDeniedError(target, current, retry string) error {
+	return fmt.Errorf("access denied: you are %s, registering the outpost service to run as %s.\n"+
+		"run this as %s (an account that is not elevated can register only its own service; outpost uses that account's config and pairing):\n  %s",
+		current, target, target, retry)
 }

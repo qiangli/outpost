@@ -79,9 +79,13 @@ required and session-only operation is acceptable. Auto-login is not required
 or configured by the default installation.
 
 Windows S4U installation should run from the target account's own elevated
-session; registering for a different account can fail with access denied. When
-it does, `service install` says which account to run it as and why: the one
-that already holds the registration, or the one the service would run as. See
+session. An account that is not elevated can register only its own service:
+`service install --user --run-as OTHER` fails with access denied before Task
+Scheduler is asked, and says to run it as that account and why. An elevated
+administrator may register the service for another account; when Task
+Scheduler refuses that, `service install` says which account to run it as and
+why: the one that already holds the registration, or the one the service would
+run as. See
 [Windows service guidance](windows-service.md) for account rights and alternatives.
 
 ## Readbacks and reboot evidence

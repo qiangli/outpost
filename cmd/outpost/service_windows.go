@@ -72,6 +72,15 @@ func installService(opts installOpts) error {
 	if opts.System && !isWindowsAdmin() {
 		return fmt.Errorf("system service install needs Administrator — run in an elevated PowerShell:\n  %s", serviceElevatedRetry(self, user))
 	}
+	// An account that is not elevated can register a task only for itself; Task
+	// Scheduler would answer access denied. Say so before asking it, naming the
+	// account to run this as. --system is elevated by now, and an elevated
+	// administrator may register the service for another account (the way a
+	// standard user's system service gets installed), so that attempt is made
+	// and only Task Scheduler's own refusal is explained.
+	if !opts.System && !sameOSUser(user, current) && !isWindowsAdmin() {
+		return runAsDeniedError(user, current, postinstall.ShellCommand("windows", serviceInstallRetry(self, opts)))
+	}
 	if err := preflightTakeover(opts); err != nil {
 		return err
 	}
