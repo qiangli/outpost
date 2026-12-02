@@ -4,6 +4,10 @@
 # download base: <base>/latest, <base>/<tag>/<asset>, <base>/<tag>/checksums.txt; an http(s)
 # URL or a directory. The mirror supplies the archive AND its checksums;
 # BASHY_RELEASE_CHECKSUMS=github keeps the upstream digests instead.
+#
+# An outpost this user already has in the install directory (any older release, running
+# or not) is upgraded in place: stopped, replaced, restarted, and its version checked.
+# Another user's outpost is reported and never touched.
 [CmdletBinding()]
 param(
     [string]$Dir = '', [string]$Version = '', [string]$BaseUrl = '',
@@ -58,13 +62,157 @@ try {
     $expected = ($matches[0] -split '\s+')[0]
     if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'archive sha256 mismatch' }
     Expand-Archive $archive -DestinationPath $temp
+    # ---- outposts already on this computer ----
+    $installDir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    $exe = Join-Path $installDir 'outpost.exe'
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $adminPort = if ($env:OUTPOST_ADMIN_ADDR) { ($env:OUTPOST_ADMIN_ADDR -split ':')[-1] } else { '17777' }
+    # The release tag (or build commit) an outpost reports. Plain `version` is the one
+    # form every release understands.
+    function Get-OutpostVersion([string]$Path) {
+        $ErrorActionPreference = 'Continue'
+        $line = ''
+        try { $line = [string](& $Path version 2>$null | Select-Object -First 1) } catch { }
+        if ($line -match '^(?:outpost(?: version)? )?(v[0-9][0-9A-Za-z.+-]*|[0-9a-f]{7,40})(?:[- (].*)?$') { $Matches[1] } else { 'unknown' }
+    }
+    function Get-Quoted([string]$Text) { "'" + $Text.Replace("'", "''") + "'" }
+    # Every outpost process, and the bashy monitor an outpost supervisor starts, with its
+    # owner. Windows shows a user without elevation neither the path nor (often) the
+    # owner of another user's process.
+    function Get-OutpostProcess {
+        @(Get-CimInstance Win32_Process -Filter "Name='outpost.exe' OR Name='bashy.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+            $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue
+            [pscustomobject]@{
+                Id = [int]$_.ProcessId; Name = [string]$_.Name; Path = [string]$_.ExecutablePath; CommandLine = [string]$_.CommandLine
+                User = if ($owner -and $owner.User) { if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { [string]$owner.User } } else { '' }
+            }
+        })
+    }
+    # This user's processes run from the install directory.
+    function Get-MyOutpost {
+        @(Get-OutpostProcess | Where-Object {
+            $_.User -eq $me -and $_.Path -and (Split-Path $_.Path -Parent) -eq $installDir -and
+            ($_.Name -eq 'outpost.exe' -or $_.CommandLine -match '\ssupervisord(\s|$)')
+        })
+    }
+    function Wait-Until([int]$Seconds, [scriptblock]$Condition) {
+        for ($i = 0; $i -lt $Seconds; $i++) { if (& $Condition) { return $true }; Start-Sleep -Seconds 1 }
+        [bool](& $Condition)
+    }
+    function Stop-MyOutpost {
+        $ErrorActionPreference = 'Continue'
+        # The supervisor's whole tree first (daemon, monitor, services), then any leftover.
+        foreach ($p in @(Get-MyOutpost | Sort-Object { $_.CommandLine -notmatch '\ssupervisord(\s|$)' })) {
+            & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null
+        }
+        $null = Wait-Until 10 { @(Get-MyOutpost).Count -eq 0 }
+    }
+    # The boot or logon task, when it is this user's and launches this outpost.
+    function Get-MyOutpostTask {
+        $task = Get-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue
+        if ($task -and @($task.Actions | Where-Object { $_.Execute -eq $exe }).Count -gt 0) { $task }
+    }
+    function Start-MyOutpost([bool]$Supervised) {
+        $ErrorActionPreference = 'Continue'
+        $isRunning = { @(Get-MyOutpost | Where-Object { $_.Name -eq 'outpost.exe' }).Count -gt 0 }
+        if (Get-MyOutpostTask) {
+            Start-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue
+            if (Wait-Until 30 $isRunning) { return $true }
+        }
+        if (-not (& $isRunning)) {
+            $sub = if ($Supervised) { 'supervisord' } else { 'start' }
+            Start-Process -FilePath $exe -ArgumentList $sub -WindowStyle Hidden
+        }
+        Wait-Until 15 $isRunning
+    }
+    # Another user's outpost: name it, leave it alone, say how to remove it.
+    function Show-OtherOutpost {
+        $ErrorActionPreference = 'Continue'
+        $found = @(Get-OutpostProcess | Where-Object { $_.Name -eq 'outpost.exe' -and $_.User -ne $me } | ForEach-Object {
+            $port = ''
+            try { $port = [string](Get-NetTCPConnection -State Listen -OwningProcess $_.Id -ErrorAction Stop | Where-Object { $_.LocalPort -eq [int]$adminPort } | Select-Object -First 1).LocalPort } catch { }
+            if (-not $port -and $_.CommandLine -match '--admin-addr[= ]\S*:(\d+)') { $port = $Matches[1] }
+            [pscustomobject]@{ User = $_.User; Id = $_.Id; Path = $_.Path; Port = $port }
+        })
+        $users = Split-Path $env:USERPROFILE -Parent
+        # An install in another user's profile. The profile folder names the user: a file's
+        # owner does not (an administrator's own files belong to the Administrators group).
+        foreach ($file in @(Get-ChildItem -Path (Join-Path $users '*\AppData\Local\outpost\outpost.exe') -ErrorAction SilentlyContinue)) {
+            if ($file.FullName.StartsWith($env:USERPROFILE + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $running = @($found | Where-Object { $_.Path -eq $file.FullName })
+            if ($running.Count -gt 0) { continue }
+            $profileUser = $file.FullName.Substring($users.Length).Trim('\').Split('\')[0]
+            $sameUser = @($found | Where-Object { ($_.User -split '\\')[-1] -eq $profileUser } | Select-Object -First 1)
+            $name = if ($sameUser.Count -gt 0) { $sameUser[0].User } else { $profileUser }
+            $found += [pscustomobject]@{ User = $name; Id = 0; Path = $file.FullName; Port = '' }
+        }
+        if ($found.Count -eq 0) { return }
+        Write-Host "Another user's outpost is on this computer. It was left alone:"
+        foreach ($group in @($found | Group-Object User)) {
+            $name = if ($group.Name) { $group.Name } else { 'another user (Windows shows the name only to an Administrator)' }
+            $ids = @($group.Group | Where-Object { $_.Id } | ForEach-Object { $_.Id })
+            $path = [string]($group.Group | Where-Object { $_.Path } | Select-Object -First 1).Path
+            $port = [string]($group.Group | Where-Object { $_.Port } | Select-Object -First 1).Port
+            $version = if ($path -and (Test-Path -LiteralPath $path)) { Get-OutpostVersion $path } else { 'unknown' }
+            $state = 'not running'
+            $remove = @()
+            if ($ids.Count -gt 0) {
+                $state = 'running (pid ' + ($ids -join ' ') + '), admin port ' + $(if ($port) { $port } else { "$adminPort (the default)" })
+                $remove += 'Stop-Process -Id ' + ($ids -join ',') + ' -Force'
+            }
+            if ($path) { $remove += 'Remove-Item -LiteralPath ' + (Get-Quoted $path) + ' -Force' }
+            elseif (-not (Get-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue)) { $remove += "Unregister-ScheduledTask -TaskName outpost -Confirm:`$false" }
+            Write-Host ('  user {0}: outpost {1}, {2}{3}' -f $name, $version, $state, $(if ($path) { ", $path" } else { '' }))
+            Write-Host ('  To remove it, in an elevated PowerShell: ' + ($remove -join '; '))
+        }
+    }
+    Show-OtherOutpost
+
+    # This user's outpost in the install directory. The old binary is moved aside first,
+    # so nothing can relaunch it while it is stopped and replaced; it comes back if the
+    # install fails.
+    $oldVersion = ''; $previous = ''; $wasRunning = $false; $wasSupervised = $false
+    if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        $oldVersion = Get-OutpostVersion $exe
+        $mine = @(Get-MyOutpost | Where-Object { $_.Name -eq 'outpost.exe' })
+        $wasRunning = $mine.Count -gt 0
+        $wasSupervised = @($mine | Where-Object { $_.CommandLine -match '\ssupervisord(\s|$)' }).Count -gt 0
+        Write-Host "Upgrading this user's outpost $oldVersion in $installDir."
+        $previous = "$exe.previous"
+        Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $previous) { $previous = "$exe.previous-" + [IO.Path]::GetRandomFileName() }
+        Move-Item -LiteralPath $exe -Destination $previous
+        if ($wasRunning) {
+            Write-Host 'Stopping the running outpost.'
+            Stop-MyOutpost
+        }
+    }
     $installArgs = @('self', 'install', '--dir', $Dir)
     if ($installService) {
         $installArgs += '--service'
         if ($User) { $installArgs += '--user' } else { $installArgs += '--system' }
     }
     & (Join-Path $temp 'bashy.exe') @installArgs
-    if ($LASTEXITCODE -ne 0) { throw "bashy self install failed ($LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) {
+        $code = $LASTEXITCODE
+        if ($previous) {
+            Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+            Move-Item -LiteralPath $previous -Destination $exe
+            if ($wasRunning) { $null = Start-MyOutpost $wasSupervised }
+            throw "bashy self install failed ($code). The previous outpost $oldVersion is back in place."
+        }
+        throw "bashy self install failed ($code)"
+    }
+    $newVersion = if (Test-Path -LiteralPath $exe -PathType Leaf) { Get-OutpostVersion $exe } else { 'missing' }
+    $wantVersion = Get-OutpostVersion (Join-Path $temp 'outpost.exe')
+    if ($newVersion -ne $wantVersion) { throw "The installed outpost reports $newVersion, not the release that was downloaded ($Version)." }
+    if ($previous) {
+        # A requested service registration has already started the new outpost itself.
+        if ($wasRunning -and -not $installService) {
+            if (-not (Start-MyOutpost $wasSupervised)) { throw "outpost $newVersion is installed, but it did not start again. Start it with: & $(Get-Quoted $exe) start" }
+            Write-Host "Upgraded outpost $oldVersion to $newVersion and restarted it."
+        } else { Write-Host "Upgraded outpost $oldVersion to $newVersion." }
+    } else { Write-Host "Installed outpost $newVersion." }
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if (($userPath -split ';') -notcontains $Dir) { [Environment]::SetEnvironmentVariable('Path', (($userPath, $Dir | Where-Object { $_ }) -join ';'), 'User') }
 } finally { Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue }
