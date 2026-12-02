@@ -104,10 +104,7 @@ func newRootCmd(version string) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "outpost",
 		Short: "Pair a home host with the portal and tunnel local apps to it",
-		// cobra auto-adds `--version` when this is non-empty. The default
-		// template prints "outpost version <short-commit>"; keep it close
-		// to that with the Go version appended so `outpost --version`
-		// stays a useful one-liner.
+		// Cobra adds --version when Version is nonempty.
 		Version: version,
 		// Don't dump the usage block on operational RunE errors — those
 		// are runtime outcomes ("already at the latest release", "no
@@ -120,7 +117,7 @@ func newRootCmd(version string) *cobra.Command {
 		// `bashy outpost` and owns completion on its side.
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
-	root.SetVersionTemplate("outpost version {{.Version}}\n")
+	root.SetVersionTemplate("{{outpostVersion .Context}}\n")
 	// Persistent flags that target a remote outpost via MCP. Read by
 	// dialMCP via the rootDialOpts package var. --host / --token are
 	// the explicit one-shot path; --remote is the cached-credentials
@@ -1684,12 +1681,13 @@ func startCmd() *cobra.Command {
 			if fc.AccessToken != "" && fc.AgentName != "" {
 				cbBase := cloudboxHTTPBase(fc)
 				if cbBase != "" {
+					build := agent.ReadBuildInfo()
 					hb := heartbeat.New(heartbeat.Config{
 						CloudboxBase:      cbBase,
 						AccessToken:       fc.AccessToken,
 						AgentName:         fc.AgentName,
-						BuildCommit:       agent.ReadBuildInfo().Short(),
-						BuildVersion:      agent.ReadBuildInfo().Short(),
+						BuildCommit:       build.Commit,
+						BuildVersion:      build.Version,
 						SelfcheckStatusFn: scheck.LastStatus,
 						PowerEvents:       heartbeat.WatchPower(gctx),
 						ReachabilityFn: func() heartbeat.Reachability {

@@ -324,6 +324,12 @@ func (g GitHubSource) resolveLegacyOutpostPin(ctx context.Context, repo, tag str
 	return shortCommit(pin), nil
 }
 
+// LatestInstallerTag reports the same promoted release the pair installer uses.
+func (g GitHubSource) LatestInstallerTag(ctx context.Context) (string, error) {
+	release, err := g.fetchLatest(ctx, DefaultRepo)
+	return release.TagName, err
+}
+
 func (g GitHubSource) fetchLatest(ctx context.Context, repo string) (ghRelease, error) {
 	var rel ghRelease
 	url := g.base() + "/repos/" + repo + "/releases/latest"
