@@ -49,13 +49,15 @@ case "$*" in
 esac
 EOF
 # Only the fixture's own processes are visible, as uid 1000, plus the lines a
-# test adds for another user.
+# test adds for another user. The filter reaches awk through the environment:
+# on awk's command line, the install directory would make awk's own process
+# line match (on Linux the ps snapshot includes the pipeline reading it).
 real_ps=$(command -v ps)
 cat >"$fixture/bin/ps" <<EOF
 #!/bin/sh
 { "$real_ps" -A -o uid= -o pid= -o args= 2>/dev/null || "$real_ps" -o user,pid,args; } |
-    awk -v uid="$(id -u)" -v name="$(id -un)" -v keep="$fixture/install dir/" \\
-        '(\$1 == uid || \$1 == name) && index(\$0, keep) { \$1 = 1000; print }'
+    PS_UID="$(id -u)" PS_NAME="$(id -un)" PS_KEEP="$fixture/install dir/" \\
+    awk '(\$1 == ENVIRON["PS_UID"] || \$1 == ENVIRON["PS_NAME"]) && index(\$0, ENVIRON["PS_KEEP"]) { \$1 = 1000; print }'
 cat "$fixture/ps-extra" 2>/dev/null || :
 EOF
 cat >"$fixture/bin/sudo" <<'EOF'
