@@ -66,7 +66,7 @@ func trimShareAudience(values []string) []string {
 func appsShareCmd() *cobra.Command {
 	var circles, groups, emails []string
 	var asJSON, dryRun bool
-	cmd := &cobra.Command{Use: "share APP", Short: "Add one audience rule to an app", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "share APP", Short: "Add one audience rule to an app (built-ins shell, desktop, clipboard, ssh and files are apps too)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		rule := portal.HostShareRule{
 			App:     args[0],
 			Circles: trimShareAudience(circles),

@@ -50,9 +50,10 @@ Both interactive ssh (via outpost ssh-proxy) and agentic tools then
 read that cookie automatically — no further password prompts until
 the elevation expires (1 h idle, 8 h absolute by default).
 
-For a host SHARED with your account (not owned by it) there is no
-password prompt at all: the share grant is the authority, and
-cloudbox mints the cookie from it directly.
+For a host you do not own whose ssh app is SHARED with your account
+there is no password prompt at all: that grant is the authority, and
+cloudbox mints the cookie from it directly. A grant on another app of
+the same host does not open ssh; ask the owner to share ssh by name.
 
 When stdin is not a TTY (agent context), pass --stdin to read the
 password from stdin so the calling agent can supply it
@@ -177,9 +178,10 @@ func runConnect(ctx context.Context, host, userFlag string, fromStdin, keepAlive
 	}
 
 	// Resolve the host's cloudbox view (os_user + shared flag) BEFORE
-	// any password prompt. For a host shared with this account (not
-	// owned), cloudbox's elevate handler mints the cookie from the
-	// HostShare row and never consults the password — the sharee
+	// any password prompt. /api/v1/ssh/hosts lists a host we do not own
+	// only when its ssh app is shared with this account; for such a host
+	// cloudbox's elevate handler mints the cookie from the (host, ssh)
+	// grant and never consults the password — the sharee
 	// doesn't have the owner's OS password, and prompting for one
 	// would be both confusing and pointless. Best-effort: when the
 	// lookup fails (cloudbox briefly unreachable, old cloudbox without
