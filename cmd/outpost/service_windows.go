@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/user"
 	"strings"
+
+	"github.com/qiangli/outpost/internal/agent/postinstall"
 )
 
 const (
@@ -50,9 +52,10 @@ func installService(opts installOpts) error {
 	if err != nil {
 		return err
 	}
+	current := windowsUserID()
 	user := opts.RunAs
 	if user == "" {
-		user = windowsUserID()
+		user = current
 	}
 	var body, kind string
 	if opts.System {
@@ -74,6 +77,10 @@ func installService(opts installOpts) error {
 	}
 	out, err := serviceCommand(psExe, "-NoProfile", "-Command", body).CombinedOutput()
 	if err != nil {
+		if accessDenied(string(out)) {
+			retry := postinstall.ShellCommand("windows", serviceInstallRetry(self, opts))
+			return registrationDeniedError(string(out), user, current, windowsServiceOwner(current), retry)
+		}
 		return fmt.Errorf("Register-ScheduledTask failed: %w\n%s", err, out)
 	}
 	// -AtStartup / -AtLogOn won't fire until the next boot/logon — kick the task
@@ -85,6 +92,33 @@ func installService(opts installOpts) error {
 	}
 	fmt.Printf("registered Task Scheduler task %q — runs `outpost supervisord` %s as %q (started now)\n", windowsTask, kind, user)
 	return nil
+}
+
+// serviceInstallRetry is this install, as the command its owner would run.
+func serviceInstallRetry(self string, opts installOpts) postinstall.Command {
+	c := postinstall.Command{self, "service", "install"}
+	if !opts.System {
+		c = append(c, "--user")
+	}
+	return c
+}
+
+// windowsServiceOwner names the other account that holds the outpost service:
+// the registered task's principal, or else the owner of a running outpost.exe.
+// Windows hides another account's task from a non-elevated caller, so the
+// process is often the only evidence. "" when no other account shows up.
+func windowsServiceOwner(current string) string {
+	const cmd = "$ErrorActionPreference='SilentlyContinue'; " +
+		"(Get-ScheduledTask -TaskName '%s').Principal.UserId; " +
+		"Get-CimInstance Win32_Process -Filter \"Name='outpost.exe'\" | ForEach-Object { " +
+		"$o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; if ($o.User) { $o.Domain + '\\' + $o.User } }"
+	out, _ := serviceCommand(psExe, "-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(cmd, windowsTask)).Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !sameOSUser(line, current) {
+			return line
+		}
+	}
+	return ""
 }
 
 // removeManagedRegistrations stops a daemon this binary manages so the new

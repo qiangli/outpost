@@ -32,6 +32,14 @@ To explicitly select user scope, pass `--service --user` or `-Service -User`.
 User scope requires a login on macOS and Windows. On Linux, Outpost enables
 linger so the user service can start at boot.
 
+Running the installer again upgrades the outpost you already have in the
+install directory, whatever release it is and whether or not it is running:
+it stops it, replaces it, starts it again the way it was running, and checks
+the installed version. The old binary is kept beside the new one as
+`outpost.previous`, and comes back if the install fails. An outpost that
+belongs to another user of the computer is never touched: the installer names
+it (user, version, admin port) and prints the one command that removes it.
+
 v1.0 macOS and Windows binaries are not yet code-signed. Script and package
 manager installs do not set browser quarantine/Mark-of-the-Web; a browser
 downloaded archive can prompt at first launch. Windows Smart App Control or
