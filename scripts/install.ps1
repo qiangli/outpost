@@ -135,11 +135,16 @@ try {
             [pscustomobject]@{ User = $_.User; Id = $_.Id; Path = $_.Path; Port = $port }
         })
         $users = Split-Path $env:USERPROFILE -Parent
+        # An install in another user's profile. The profile folder names the user: a file's
+        # owner does not (an administrator's own files belong to the Administrators group).
         foreach ($file in @(Get-ChildItem -Path (Join-Path $users '*\AppData\Local\outpost\outpost.exe') -ErrorAction SilentlyContinue)) {
-            if ($file.FullName -eq $exe -or @($found | Where-Object { $_.Path -eq $file.FullName }).Count -gt 0) { continue }
-            $owner = ''
-            try { $owner = [string](Get-Acl -LiteralPath $file.FullName -ErrorAction Stop).Owner } catch { }
-            if ($owner -ne $me) { $found += [pscustomobject]@{ User = $owner; Id = 0; Path = $file.FullName; Port = '' } }
+            if ($file.FullName.StartsWith($env:USERPROFILE + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $running = @($found | Where-Object { $_.Path -eq $file.FullName })
+            if ($running.Count -gt 0) { continue }
+            $profileUser = $file.FullName.Substring($users.Length).Trim('\').Split('\')[0]
+            $sameUser = @($found | Where-Object { ($_.User -split '\\')[-1] -eq $profileUser } | Select-Object -First 1)
+            $name = if ($sameUser.Count -gt 0) { $sameUser[0].User } else { $profileUser }
+            $found += [pscustomobject]@{ User = $name; Id = 0; Path = $file.FullName; Port = '' }
         }
         if ($found.Count -eq 0) { return }
         Write-Host "Another user's outpost is on this computer. It was left alone:"

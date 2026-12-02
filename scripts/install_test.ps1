@@ -1,7 +1,11 @@
 # Verify install.ps1 on Windows without downloads: a fresh install, the in-place
 # upgrade of this user's running outpost, a failed install, and the report of
-# another user's outpost. Needs Go to build the stand-in bashy.exe/outpost.exe
-# (scripts/testdata/fakeproduct). Run: powershell -File scripts\install_test.ps1
+# another user's outpost. The stand-in bashy.exe/outpost.exe are built from
+# scripts/testdata/fakeproduct with Go; on a host without Go, pass -Prebuilt DIR
+# holding new.exe, bashy.exe, old.exe and other.exe cross-built elsewhere:
+#   go build -ldflags "-X 'main.version=<line>'" -o new.exe .   (lines below)
+# Run: powershell -ExecutionPolicy Bypass -File scripts\install_test.ps1
+param([string]$Prebuilt = '')
 $ErrorActionPreference = 'Stop'
 $installer = Join-Path $PSScriptRoot 'install.ps1'
 $global:fixture = Join-Path ([IO.Path]::GetTempPath()) ('outpost-install-test-' + [IO.Path]::GetRandomFileName())
@@ -15,7 +19,8 @@ $newLine = 'outpost v2.0.0 (b62f4a6, 2026-12-02)'
 $oldLine = 'a32ccba (go1.27.4) built 2026-11-22T00:00:00Z'
 $otherLine = 'outpost v1.0.0-rc.35 (1da616e, 2026-10-01)'
 
-function Build-Fake([string]$Out, [string]$VersionLine) {
+function Build-Fake([string]$Out, [string]$VersionLine, [string]$Name) {
+    if ($Prebuilt) { Copy-Item -LiteralPath (Join-Path $Prebuilt $Name) -Destination $Out; return }
     $env:GOWORK = 'off'
     Push-Location (Join-Path $PSScriptRoot 'testdata\fakeproduct')
     try {
@@ -35,7 +40,7 @@ function Invoke-Install([string[]]$More) {
     Set-Content -Path (Join-Path $fixture 'calls') -Value $null
     $script:out = ''
     try {
-        $script:out = (& $installer -Version fixture -BaseUrl $mirror -Dir $dir @More *>&1 | Out-String)
+        $script:out = (& $installer -Version fixture -BaseUrl $mirror -Dir $dir @More *>&1 | Out-String -Width 4096)
         return $true
     } catch {
         $script:out = "$script:out`n$_"
@@ -76,10 +81,10 @@ function global:Invoke-CimMethod($InputObject, $MethodName, $ErrorAction) {
 }
 
 try {
-    Build-Fake (Join-Path $fixture 'payload\outpost.exe') $newLine
-    Build-Fake (Join-Path $fixture 'payload\bashy.exe') 'bashy'
-    Build-Fake (Join-Path $fixture 'old.exe') $oldLine
-    Build-Fake (Join-Path $fixture 'other\outpost.exe') $otherLine
+    Build-Fake (Join-Path $fixture 'payload\outpost.exe') $newLine 'new.exe'
+    Build-Fake (Join-Path $fixture 'payload\bashy.exe') 'bashy' 'bashy.exe'
+    Build-Fake (Join-Path $fixture 'old.exe') $oldLine 'old.exe'
+    Build-Fake (Join-Path $fixture 'other\outpost.exe') $otherLine 'other.exe'
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $asset = 'bashy-windows-' + $arch.ToLower() + '.zip'
     $archive = Join-Path $mirror "fixture\$asset"
