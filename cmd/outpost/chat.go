@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -51,6 +52,7 @@ func startMeshChat(fc *conf.FileConfig, stateDir string, host *mesh.Host, rdv *m
 			return grants.ActiveChatMember(source.Name, owner, contact)
 		},
 		Ticket: client.ChatTicket, MessagesPerHour: fc.ChatMessagesPerHour,
+		Sink: stewardChatSink{owner: owner},
 	})
 	if err != nil {
 		slog.Warn("mesh chat: unavailable", "err", err)
@@ -62,13 +64,29 @@ func startMeshChat(fc *conf.FileConfig, stateDir string, host *mesh.Host, rdv *m
 
 func chatCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "chat", Short: "Send and read direct messages over the mesh"}
-	var role string
+	var role, requestID string
+	var stdin bool
 	send := &cobra.Command{
 		Use: "send CONTACT TEXT", Short: "Queue a direct message for delivery",
-		Args: cobra.ExactArgs(2),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if stdin {
+				return cobra.ExactArgs(1)(cmd, args)
+			}
+			return cobra.ExactArgs(2)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var out mesh.ChatItem
-			in := map[string]string{"contact": args[0], "text": args[1], "to": role}
+			var text string
+			if stdin {
+				b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 8193))
+				if err != nil {
+					return err
+				}
+				text = string(b)
+			} else {
+				text = args[1]
+			}
+			in := map[string]string{"contact": args[0], "text": text, "to": role, "request_id": requestID}
 			if err := runMeshTool(cmd.Context(), "chat_send", in, &out); err != nil {
 				return err
 			}
@@ -77,6 +95,9 @@ func chatCmd() *cobra.Command {
 		},
 	}
 	send.Flags().StringVar(&role, "to", "steward", "recipient role (steward or owner)")
+
+	send.Flags().BoolVar(&stdin, "stdin", false, "read message text from stdin")
+	send.Flags().StringVar(&requestID, "request-id", "", "reuse a message ID when retrying a send")
 
 	var since string
 	var readJSON bool

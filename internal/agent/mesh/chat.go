@@ -128,6 +128,11 @@ func validChatText(text string) bool {
 }
 
 func (c *Chat) Send(contact, text, to string) (ChatItem, error) {
+	return c.SendWithID(contact, text, to, "")
+}
+
+// SendWithID preserves the original outbox item when a local caller retries.
+func (c *Chat) SendWithID(contact, text, to, requestID string) (ChatItem, error) {
 	contact = normalizeContact(contact)
 	if !validContact(contact) || contact == c.cfg.Owner {
 		return ChatItem{}, errors.New("provide a contact email or profile ID other than your own")
@@ -143,14 +148,27 @@ func (c *Chat) Send(contact, text, to string) (ChatItem, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var id [16]byte
-	rand.Read(id[:])
-	id[6] = id[6]&0x0f | 0x40
-	id[8] = id[8]&0x3f | 0x80
+	log := c.logFor(contact)
+	if requestID == "" {
+		var id [16]byte
+		rand.Read(id[:])
+		id[6] = id[6]&0x0f | 0x40
+		id[8] = id[8]&0x3f | 0x80
+		requestID = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+	} else if !validChatID(requestID) {
+		return ChatItem{}, errors.New("invalid chat request ID")
+	}
+	if i, ok := log.byID[requestID]; ok {
+		item := log.items[i]
+		if item.From != c.cfg.Owner || item.Text != text || item.To != to {
+			return ChatItem{}, errors.New("chat request ID conflict")
+		}
+		return item, nil
+	}
 	now := time.Now().UTC()
 	msg := ChatMessage{
-		ID:  fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]),
-		Seq: c.logFor(contact).seq + 1, From: c.cfg.Owner, To: to, Text: text, TS: now,
+		ID:  requestID,
+		Seq: log.seq + 1, From: c.cfg.Owner, To: to, Text: text, TS: now,
 	}
 	if err := c.appendEvent(chatEvent{Contact: contact, ID: msg.ID, Status: chatQueued, Message: &msg, At: now}); err != nil {
 		return ChatItem{}, err

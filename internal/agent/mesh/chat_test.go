@@ -182,7 +182,8 @@ func TestChatOfflineOutboxRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := offline.Send("BOB@example.test", "one", "")
+	requestID := "11111111-1111-4111-8111-111111111111"
+	first, err := offline.SendWithID("BOB@example.test", "one", "", requestID)
 	if err != nil || first.Status != chatQueued || first.Seq != 1 {
 		t.Fatalf("queue: %+v, %v", first, err)
 	}
@@ -225,6 +226,13 @@ func TestChatOfflineOutboxRecovery(t *testing.T) {
 	restarted, err := NewChat(sender, cfg)
 	if err != nil {
 		t.Fatal(err)
+	}
+	retry, err := restarted.SendWithID(chatBob, "one", "", requestID)
+	if err != nil || retry != first {
+		t.Fatalf("retry after restart: %+v, %v", retry, err)
+	}
+	if _, err := restarted.SendWithID(chatBob, "different", "", requestID); err == nil {
+		t.Fatal("accepted different content for the same request ID")
 	}
 	second, err := restarted.Send(chatBob, "two", "owner")
 	if err != nil || second.Seq != 2 {

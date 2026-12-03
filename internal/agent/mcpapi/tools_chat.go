@@ -9,9 +9,10 @@ import (
 )
 
 type chatSendIn struct {
-	Contact string `json:"contact" jsonschema:"Contact email or profile ID"`
-	Text    string `json:"text" jsonschema:"Message text"`
-	To      string `json:"to,omitempty" jsonschema:"Recipient role (steward or owner; defaults to steward)"`
+	Contact   string `json:"contact" jsonschema:"Contact email or profile ID"`
+	Text      string `json:"text" jsonschema:"Message text"`
+	RequestID string `json:"request_id,omitempty" jsonschema:"Reuse this message ID when retrying a send"`
+	To        string `json:"to,omitempty" jsonschema:"Recipient role (steward or owner; defaults to steward)"`
 }
 
 type chatReadIn struct {
@@ -30,7 +31,7 @@ type chatListOut struct {
 func (s *Server) registerChatTools(chat *mesh.Chat) {
 	mcp.AddTool(s.mcp, &mcp.Tool{Name: "chat_send", Description: "Queue a direct message for delivery when the contact is reachable."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in chatSendIn) (*mcp.CallToolResult, mesh.ChatItem, error) {
-			item, err := chat.Send(in.Contact, in.Text, in.To)
+			item, err := chat.SendWithID(in.Contact, in.Text, in.To, in.RequestID)
 			return nil, item, err
 		})
 	mcp.AddTool(s.mcp, &mcp.Tool{Name: "chat_read", Description: "Read a direct message conversation from the local offline cache."},
