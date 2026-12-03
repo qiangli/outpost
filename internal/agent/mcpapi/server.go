@@ -32,6 +32,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/qiangli/outpost/internal/agent/admincore"
+	"github.com/qiangli/outpost/internal/agent/mesh"
 	"github.com/qiangli/outpost/internal/agent/upgrade"
 )
 
@@ -76,6 +77,7 @@ type Server struct {
 // Upgrader + Ledger are the cloudbox-upgrade surface. Nil on unpaired
 // hosts (and the corresponding tools simply don't register).
 type Deps struct {
+	Chat     *mesh.Chat // nil when mesh chat is unavailable
 	Core     *admincore.Server
 	Token    string
 	Version  string
@@ -122,6 +124,9 @@ func New(deps Deps) (*Server, error) {
 		Title:   "Outpost configuration",
 	}, nil)
 	s.registerTools()
+	if deps.Chat != nil {
+		s.registerChatTools(deps.Chat)
+	}
 	s.registerResources()
 
 	inner := mcp.NewStreamableHTTPHandler(

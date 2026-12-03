@@ -75,6 +75,7 @@ type Rendezvous struct {
 	// side of the same collision is handled by peerplane.Service.SetIdentity.
 	// Guarded by mu.
 	extraCandidates func() []string
+	chatWake        func() // installed before Run
 }
 
 // peerDial is the reconnect-sweep backoff record for one peer: how long the
@@ -115,6 +116,15 @@ func (r *Rendezvous) SetExtraCandidates(fn func() []string) {
 	r.mu.Lock()
 	r.extraCandidates = fn
 	r.mu.Unlock()
+}
+
+// SetChatWake registers an outbox wakeup before the rendezvous starts.
+func (r *Rendezvous) SetChatWake(wake func()) { r.chatWake = wake }
+
+func (r *Rendezvous) wakeChatOutbox() {
+	if r.chatWake != nil {
+		r.chatWake()
+	}
 }
 
 // announceCandidates is the candidate set one announce publishes: this host's
@@ -348,6 +358,7 @@ func (r *Rendezvous) reconnectSweep(ctx context.Context) {
 		case <-time.After(wait):
 		}
 		r.sweepOnce(ctx)
+		r.wakeChatOutbox()
 	}
 }
 
@@ -499,6 +510,7 @@ func (r *Rendezvous) tick(ctx context.Context) {
 	r.announce(ctx)
 	r.discoverAndDial(ctx)
 	r.drainInbox(ctx)
+	r.wakeChatOutbox()
 }
 
 // announce publishes this host's peer id + dialable multiaddrs + exposed mesh

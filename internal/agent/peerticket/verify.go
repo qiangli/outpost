@@ -36,21 +36,23 @@ import (
 type Claims struct {
 	Issuer    string    // "cloudbox" — informational; not gated on
 	Audience  string    // "outpost:<peer agent_name>" — must equal receiver
-	Subject   string    // OS user the peer should impersonate
+	Subject   string    // Identity the peer ticket authenticates
 	Role      string    // "user" or "admin" — feeds the X-Periscope-Role-equivalent decision
 	Scope     []string  // capability strings the ticket grants ("ssh", "sftp", "backup", …)
 	ExpiresAt time.Time // hard cutoff (cloudbox issues 60s tickets)
 	NotBefore time.Time // optional; honored if set
 	IssuedAt  time.Time // informational; not gated on
 	JTI       string    // unique-per-issuance; replay-protected by Verifier
+	PeerID    string    // libp2p identity on membership tickets
 }
 
 // rawClaims is the wire shape. jwt/v5's parsing populates this; we
 // project into Claims after the lib's standard checks pass.
 type rawClaims struct {
 	jwt.RegisteredClaims
-	Role  string   `json:"role"`
-	Scope []string `json:"scope"`
+	Role   string   `json:"role"`
+	Scope  []string `json:"scope"`
+	PeerID string   `json:"peer_id"`
 }
 
 // GetExpirationTime is on jwt.RegisteredClaims; we override nothing.
@@ -99,6 +101,9 @@ var (
 	ErrWrongAudience = errors.New("peerticket: wrong audience")
 	ErrScopeMissing  = errors.New("peerticket: required scope missing")
 	ErrReplayed      = errors.New("peerticket: jti already consumed")
+	ErrWrongPeer     = errors.New("peerticket: wrong peer")
+	ErrNotMember     = errors.New("peerticket: inactive member")
+	ErrReplayFull    = errors.New("peerticket: replay cache full")
 	ErrNoPubkey      = errors.New("peerticket: no verification key configured")
 )
 
@@ -131,13 +136,27 @@ func NewVerifier(cap int) *Verifier {
 // validates every claim against opts, and consumes the jti against
 // the replay LRU. Returns the projected Claims on success.
 func (v *Verifier) Verify(token string, opts VerifyOptions) (*Claims, error) {
-	if len(opts.Pubkey) == 0 {
+	return v.verify(token, opts, "", nil)
+}
+
+// VerifyChat binds a membership ticket to this receiver, the authenticated
+// stream peer and the current member list before consuming its replay ID.
+func (v *Verifier) VerifyChat(token string, key ed25519.PublicKey, owner, remotePeer string, member func(string) bool) (*Claims, error) {
+	if owner == "" || remotePeer == "" || member == nil {
+		return nil, ErrMalformed
+	}
+	return v.verify(token, VerifyOptions{Pubkey: key, ExpectedAudience: "chat:" + owner}, remotePeer, member)
+}
+
+func (v *Verifier) verify(token string, opts VerifyOptions, remotePeer string, member func(string) bool) (*Claims, error) {
+	chat := member != nil
+	if len(opts.Pubkey) != ed25519.PublicKeySize {
 		return nil, ErrNoPubkey
 	}
 	if strings.TrimSpace(opts.ExpectedAudience) == "" {
 		return nil, fmt.Errorf("peerticket: ExpectedAudience required")
 	}
-	if strings.TrimSpace(opts.RequiredScope) == "" {
+	if !chat && strings.TrimSpace(opts.RequiredScope) == "" {
 		return nil, fmt.Errorf("peerticket: RequiredScope required")
 	}
 	skew := opts.ClockSkew
@@ -189,7 +208,27 @@ func (v *Verifier) Verify(token string, opts VerifyOptions) (*Claims, error) {
 
 	// Scope: fail-closed if missing. An empty Scope claim doesn't
 	// imply "grants everything" — it means "grants nothing."
-	if !slices.Contains(raw.Scope, opts.RequiredScope) {
+	if chat {
+		if len(raw.Audience) != 1 {
+			return nil, ErrWrongAudience
+		}
+		if raw.PeerID != remotePeer {
+			return nil, ErrWrongPeer
+		}
+		if raw.ExpiresAt == nil || raw.IssuedAt == nil {
+			return nil, ErrMalformed
+		}
+		lifetime := raw.ExpiresAt.Sub(raw.IssuedAt.Time)
+		if lifetime <= 0 || lifetime > 10*time.Minute {
+			return nil, ErrMalformed
+		}
+		if !now.Before(raw.ExpiresAt.Time) {
+			return nil, ErrExpired
+		}
+		if raw.Subject == "" || !member(raw.Subject) {
+			return nil, ErrNotMember
+		}
+	} else if !slices.Contains(raw.Scope, opts.RequiredScope) {
 		return nil, ErrScopeMissing
 	}
 
@@ -205,7 +244,7 @@ func (v *Verifier) Verify(token string, opts VerifyOptions) (*Claims, error) {
 	if raw.ExpiresAt != nil {
 		exp = raw.ExpiresAt.Time
 	}
-	if err := v.consume(jti, exp, now); err != nil {
+	if err := v.consume(jti, exp, now, chat); err != nil {
 		return nil, err
 	}
 
@@ -216,6 +255,7 @@ func (v *Verifier) Verify(token string, opts VerifyOptions) (*Claims, error) {
 		Role:     raw.Role,
 		Scope:    append([]string(nil), raw.Scope...),
 		JTI:      jti,
+		PeerID:   raw.PeerID,
 	}
 	if raw.ExpiresAt != nil {
 		out.ExpiresAt = raw.ExpiresAt.Time
@@ -232,7 +272,7 @@ func (v *Verifier) Verify(token string, opts VerifyOptions) (*Claims, error) {
 // consume records jti as used. Returns ErrReplayed if it was already
 // in the LRU. Opportunistically prunes expired entries on every call
 // so the map stays bounded without a separate sweeper goroutine.
-func (v *Verifier) consume(jti string, exp time.Time, now time.Time) error {
+func (v *Verifier) consume(jti string, exp time.Time, now time.Time, strict bool) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if _, seen := v.jtis[jti]; seen {
@@ -242,9 +282,12 @@ func (v *Verifier) consume(jti string, exp time.Time, now time.Time) error {
 	// cheaper than a heap and no goroutine to leak.
 	if len(v.jtis) >= v.cap {
 		for k, e := range v.jtis {
-			if e.Before(now) {
+			if !now.Before(e) {
 				delete(v.jtis, k)
 			}
+		}
+		if strict && len(v.jtis) >= v.cap {
+			return ErrReplayFull
 		}
 		// Still at cap after pruning? Drop arbitrary entries —
 		// they're cryptographically valid jtis we've already

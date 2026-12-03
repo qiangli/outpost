@@ -1336,6 +1336,18 @@ bypass).
 Use `--admin-addr '<clear>'` (or empty string in the SPA) to revert
 a field to its default.
 
+### Mesh direct messages (restart required)
+
+On a paired host with the mesh enabled, `outpost chat send CONTACT TEXT`
+queues a message, `outpost chat read CONTACT` reads the local offline cache,
+and `outpost chat list` lists cached contacts. The peer must be reachable
+for delivery. Messages default to `steward`. Use `--to owner` to address the owner.
+
+| Setting in `agent.json` | Default | Effect |
+|---|---|---|
+| `chat_messages_per_hour` | 30 | Maximum new inbound messages from each contact within a rolling hour |
+| `mesh_public_relays` | Empty | Additional circuit-relay v2 multiaddrs, each ending in `/p2p/<relay-id>`, for AutoRelay and hole punching |
+
 ### Intra-home distributed-inference backend (cluster LLM)
 
 | Field | File key | CLI | UI | MCP |

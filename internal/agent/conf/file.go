@@ -218,6 +218,12 @@ type FileConfig struct {
 	// NAT/hole-punch and the loopback forwarder.
 	MeshPort int `json:"mesh_port,omitempty"`
 
+	// MeshPublicRelays are optional public circuit-relay v2 multiaddrs.
+	MeshPublicRelays []string `json:"mesh_public_relays,omitempty"`
+
+	// ChatMessagesPerHour is the inbound limit per contact. Zero uses 30.
+	ChatMessagesPerHour int `json:"chat_messages_per_hour,omitempty"`
+
 	// MeshServices are local loopback services persistently exposed over the
 	// mesh (the "wrap harness" — the declarative form of `mesh expose`). The
 	// daemon auto-exposes them when the mesh host comes up, so a peer can reach

@@ -112,9 +112,10 @@ func (g *GrantCopy) Admits(app, email string) bool {
 // the satellite the request came through, and one satellite's grants must
 // not hide or revoke another's.
 type HostGrants struct {
-	mu     sync.RWMutex
-	copies map[string]*GrantCopy
-	owner  string
+	mu        sync.RWMutex
+	copies    map[string]*GrantCopy
+	refreshed map[string]time.Time
+	owner     string
 
 	// Forced re-pull on denial (AllowFresh): refresh pulls from every
 	// source; pulling is closed when the in-flight pull finishes.
@@ -145,6 +146,10 @@ func (h *HostGrants) Update(source string, c *GrantCopy) bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.refreshed == nil {
+		h.refreshed = make(map[string]time.Time)
+	}
+	h.refreshed[source] = time.Now()
 	if old := h.copies[source]; old != nil && old.Revision == c.Revision {
 		return false
 	}
@@ -160,6 +165,24 @@ func (h *HostGrants) Copy(source string) *GrantCopy {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.copies[source]
+}
+
+// ActiveChatMember checks the grants from the chat-ticket issuer's pairing.
+// A source that stops refreshing cannot keep vouching for a member through
+// the entire life of an already-issued ticket.
+func (h *HostGrants) ActiveChatMember(source, owner, email string) bool {
+	if h == nil || source == "" || owner == "" || email == "" || strings.EqualFold(owner, email) {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c := h.copies[source]
+	// Allow the scheduled poll its normal HTTP time budget.
+	if c == nil || !strings.EqualFold(c.Owner, owner) ||
+		time.Since(h.refreshed[source]) > DefaultGrantPullInterval+15*time.Second {
+		return false
+	}
+	return slices.ContainsFunc(c.Members, func(m GrantMember) bool { return strings.EqualFold(m.Email, email) })
 }
 
 // Allow is the cloud-side gate for require_login apps. A nil store admits

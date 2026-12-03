@@ -87,6 +87,22 @@ func (c *Client) Connect(ctx context.Context, fromHost, toHost string) (*PeerTar
 	return &out, nil
 }
 
+// ChatTarget contains a one-use membership ticket and the recipient's
+// current mesh address. The signaling request carries only the contact ID.
+type ChatTarget struct {
+	Ticket string `json:"ticket"`
+	Peer   struct {
+		PeerID string   `json:"peer_id"`
+		Addrs  []string `json:"addrs"`
+	} `json:"peer"`
+}
+
+func (c *Client) ChatTicket(ctx context.Context, contact string) (ChatTarget, error) {
+	var out ChatTarget
+	err := c.do(ctx, http.MethodPost, "/api/v1/peer/chat-ticket", map[string]string{"to": contact}, &out)
+	return out, err
+}
+
 // Rendezvous is one pending inbound connect notice.
 type Rendezvous struct {
 	FromHost       string   `json:"from_host"`

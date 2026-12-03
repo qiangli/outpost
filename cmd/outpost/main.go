@@ -135,7 +135,7 @@ func newRootCmd(version string) *cobra.Command {
 		clusterCmd(), departCmd(), poolCmd(), kubectlCmd(), moveCmd(),
 		// MCP-client CLI parity (Phase 1.5):
 		appsCmd(), builtinsCmd(), configCmd(), pageCmd(), statusCmd(), servicesCmd(), unpairCmd(), satelliteCmd(), restartCmd(), mcpCmd(), tokenCmd(),
-		remoteCmd(), meshCmd(), mirrorCmd(), shardCmd(), bundleCmd(), appstoreCmd(),
+		remoteCmd(), meshCmd(), chatCmd(), mirrorCmd(), shardCmd(), bundleCmd(), appstoreCmd(),
 		docsCmd(), gitCmd(), shellCmd(), versionCmd(), upgradeCmd(), rollbackCmd(), buildCmd(), bashyCmd(),
 		supervisordCmd(), serviceCmd(), doctorCmd(), verifyCmd(),
 		// peerimage: peer image distribution verbs (recipes, not blobs).
@@ -522,13 +522,13 @@ func startCmd() *cobra.Command {
 			// mesh host runs AutoRelay against them — strict-NAT DCUtR. Absent
 			// relay (or cloudbox unreachable at boot) just means no relay leg;
 			// same-LAN/same-vicinity still connects directly.
-			var meshRelays []string
+			meshRelays := append([]string(nil), fc.MeshPublicRelays...)
 			if (fc.MeshOn() || shardWanted) && fc.AccessToken != "" {
 				if cb := cloudboxHTTPBase(fc); cb != "" {
 					rc := &peerplane.Client{BaseURL: cb, Token: fc.AccessToken, HC: &http.Client{Timeout: 10 * time.Second}}
 					rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
 					if rs, rerr := rc.Relays(rctx); rerr == nil {
-						meshRelays = rs
+						meshRelays = append(meshRelays, rs...)
 					}
 					rcancel()
 				}
@@ -994,7 +994,10 @@ func startCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("mcp bearer token: %w", err)
 			}
+			hostGrants := agent.NewHostGrants(hostGrantOwner(fc))
+			chat := startMeshChat(fc, filepath.Dir(cfgPath), meshHost, meshRdv, hostGrants)
 			mcpSrv, err := mcpapi.New(mcpapi.Deps{
+				Chat:    chat,
 				Core:    core,
 				Token:   mcpToken,
 				Version: agent.ReadBuildInfo().Short(),
@@ -1063,7 +1066,6 @@ func startCmd() *cobra.Command {
 			// The cloud-side require_login gate judges the caller against
 			// the host-grant copy the legacy pairing and each attachment
 			// serve; until one arrives it admits the paired owner only.
-			hostGrants := agent.NewHostGrants(hostGrantOwner(fc))
 			apps.SetHostGrants(hostGrants)
 			if srcs := hostGrantSources(fc); len(srcs) > 0 {
 				grantPuller := &agent.GrantPuller{Sources: srcs, Store: hostGrants}
@@ -1159,6 +1161,12 @@ func startCmd() *cobra.Command {
 			if meshHost != nil {
 				g.Go(func() error {
 					core.RunMeshConsumeReconciler(gctx, 5*time.Second)
+					return nil
+				})
+			}
+			if chat != nil {
+				g.Go(func() error {
+					chat.Run(gctx)
 					return nil
 				})
 			}
