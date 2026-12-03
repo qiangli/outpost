@@ -20,7 +20,7 @@ func TestHostSharesWire(t *testing.T) {
 		}
 		switch r.Method {
 		case http.MethodGet:
-			json.NewEncoder(w).Encode(map[string]any{"shares": []any{map[string]any{"id": "id/1", "host": "my host", "app": "notes", "circles": []string{}, "groups": []string{}, "emails": []string{"member@example.test"}, "created": "2026-01-02T03:04:05Z"}}})
+			json.NewEncoder(w).Encode(map[string]any{"shares": []any{map[string]any{"source": "via suite class", "revoke_url": "/api/v1/suites/class/shares/id", "id": "id/1", "host": "my host", "app": "notes", "circles": []string{}, "groups": []string{}, "emails": []string{"member@example.test"}, "created": "2026-01-02T03:04:05Z"}}})
 		case http.MethodPost:
 			posts++
 			var body HostShareRule
@@ -47,7 +47,7 @@ func TestHostSharesWire(t *testing.T) {
 	defer server.Close()
 	ctx := context.Background()
 	shares, err := ListHostShares(ctx, server.URL, "own-token", "my host")
-	if err != nil || len(shares) != 1 || shares[0].ID != "id/1" {
+	if err != nil || len(shares) != 1 || shares[0].Source != "via suite class" || shares[0].RevokeURL != "/api/v1/suites/class/shares/id" || shares[0].ID != "id/1" {
 		t.Fatalf("list = %+v, %v", shares, err)
 	}
 	rule := HostShareRule{App: "notes", Emails: []string{"member@example.test"}}

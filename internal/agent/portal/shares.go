@@ -23,7 +23,10 @@ type AppShare struct {
 	ID   string `json:"id"`
 	Host string `json:"host"`
 	HostShareRule
-	Created time.Time `json:"created"`
+	Source    string    `json:"source,omitempty"`
+	ManageURL string    `json:"manage_url,omitempty"`
+	RevokeURL string    `json:"revoke_url,omitempty"`
+	Created   time.Time `json:"created"`
 }
 
 func HostSharesURL(endpoint, host string) string {

@@ -178,8 +178,8 @@ func appsSharesCmd() *cobra.Command {
 			return printShareJSON(cmd.OutOrStdout(), map[string]any{"shares": shares})
 		}
 		for _, s := range shares {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s\n", s.App,
-				strings.Join(s.Circles, ","), strings.Join(s.Groups, ","), strings.Join(s.Emails, ","), s.ID)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.App,
+				strings.Join(s.Circles, ","), strings.Join(s.Groups, ","), strings.Join(s.Emails, ","), s.ID, s.Source, s.RevokeURL)
 		}
 		return nil
 	}}
