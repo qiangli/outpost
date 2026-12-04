@@ -1160,6 +1160,9 @@ type AppConfig struct {
 	// internal/agent/apps.go's Rewrite callback.
 	TrustCloudIdentity bool `json:"trust_cloud_identity,omitempty"`
 
+	// ProfileVariants admits stamped single-object reads on a local profile page mount.
+	ProfileVariants bool `json:"profile_variants,omitempty"`
+
 	// ProvisioningToken is the opaque bearer the app uses when
 	// pushing user grants up to cloudbox via outpost's
 	// /_periscope/apps/<name>/users relay. Auto-generated (32 bytes,
@@ -2266,3 +2269,10 @@ func (f *FederationConfig) KubeconfigPath() string {
 // FederationOn reports whether this cluster config carries an enabled
 // federation block.
 func (c *ClusterConfig) FederationOn() bool { return c != nil && c.Federation.On() }
+
+// IsLocalProfileMount checks the target of an opted-in console profile app.
+func IsLocalProfileMount(scheme, host, path, app string) bool {
+	return (scheme == "http" || scheme == "https") &&
+		strings.TrimSuffix(path, "/") == "/"+app &&
+		(strings.EqualFold(host, "localhost") || net.ParseIP(strings.Trim(host, "[]")).IsLoopback())
+}

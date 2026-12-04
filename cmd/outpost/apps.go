@@ -368,6 +368,7 @@ func appsAddCmd() *cobra.Command {
 		exposeTokenSHA256, exposeExpires                    string
 		port                                                int
 		requireLogin, trustCloudIdentity, elevationRequired bool
+		profileVariants                                     bool
 		lanOnly                                             []string
 		allow                                               []string
 		disabled                                            bool
@@ -399,6 +400,7 @@ func appsAddCmd() *cobra.Command {
 				RequireLogin:       requireLogin,
 				ElevationRequired:  elevationRequired,
 				TrustCloudIdentity: trustCloudIdentity,
+				ProfileVariants:    profileVariants,
 				ExposeTokenSHA256:  exposeTokenSHA256,
 				ExposeExpires:      exposeExpires,
 				Enabled:            !disabled,
@@ -423,6 +425,7 @@ func appsAddCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&requireLogin, "require-login", false, "Require an authenticated, authorized cloudbox user (owner or sharee)")
 	cmd.Flags().BoolVar(&elevationRequired, "elevation-required", false, "Additionally require OS-password (PAM) elevation; only meaningful with --require-login")
 	cmd.Flags().BoolVar(&trustCloudIdentity, "trust-cloud-identity", false, "Forward cloudbox-vouched identity as Remote-User / Remote-Email")
+	cmd.Flags().BoolVar(&profileVariants, "profile-variants", false, "Allow stamped profile variant reads on the matching local console panel; requires --trust-cloud-identity")
 	cmd.Flags().StringVar(&exposeTokenSHA256, "expose-token-sha256", "", "Hex sha256 (64 chars) of the bearer callers must send as X-Dhnt-Expose-Token (requires --expose-expires)")
 	cmd.Flags().StringVar(&exposeExpires, "expose-expires", "", "RFC3339 instant the expose token lapses, enforced per request (requires --expose-token-sha256)")
 	cmd.Flags().BoolVar(&disabled, "disabled", false, "Persist the entry but skip live registration")

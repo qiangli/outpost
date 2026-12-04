@@ -170,6 +170,9 @@ func ValidateApp(ac *conf.AppConfig) error {
 	} else {
 		ac.BasePath = ""
 	}
+	if ac.ProfileVariants && (!ac.TrustCloudIdentity || !conf.IsLocalProfileMount(ac.Scheme, ac.Host, ac.BasePath, ac.Name)) {
+		return badRequest("profile_variants requires signed SSO and a matching local console mount")
+	}
 	if ac.MCPPort != 0 {
 		if ac.Scheme != "http" && ac.Scheme != "https" {
 			return badRequest("mcp_port is only supported for http/https apps (scheme %q)", ac.Scheme)

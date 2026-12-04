@@ -94,6 +94,7 @@ type AppRegistry struct {
 	indexPath          map[string]string
 	capabilities       map[string]*AppCapabilities
 	trustCloudIdentity map[string]bool
+	profileVariants    map[string]bool
 	// provisioningTokens maps app name → bearer token; the inverse map
 	// (token → app name) is built lazily by LookupByProvisioningToken to
 	// stay O(1) under r.mu without paying for the inverse on every
@@ -298,6 +299,7 @@ func NewAppRegistry() *AppRegistry {
 		indexPath:          map[string]string{},
 		capabilities:       map[string]*AppCapabilities{},
 		trustCloudIdentity: map[string]bool{},
+		profileVariants:    map[string]bool{},
 		provisioningTokens: map[string]string{},
 		ssoSecrets:         map[string]string{},
 		intercepts:         map[string][]appIntercept{},
@@ -441,6 +443,7 @@ type AppMeta struct {
 	// tunnel. Off by default; the per-app sanitize pass strips any
 	// inbound copies of these headers regardless.
 	TrustCloudIdentity bool
+	ProfileVariants    bool
 	// SSOSecret is the HMAC key outpost signs the identity headers
 	// with so the upstream app can verify the stamp came from outpost
 	// (defends the LAN spoof window where an attacker could set
@@ -512,6 +515,9 @@ func (r *AppRegistry) register(name string, target *url.URL, meta AppMeta, trans
 	guard, guarded, err := parseExposeGuard(name, meta.ExposeTokenSHA256, meta.ExposeExpires)
 	if err != nil {
 		return err
+	}
+	if meta.ProfileVariants && (!meta.TrustCloudIdentity || !isLocalProfileMount(target, name)) {
+		return fmt.Errorf("app %q: profile variants require signed SSO and a matching local console mount", name)
 	}
 	trustIdentity := meta.TrustCloudIdentity
 	if transport == nil {
@@ -635,6 +641,11 @@ func (r *AppRegistry) register(name string, target *url.URL, meta AppMeta, trans
 			for _, h := range identityHeaders {
 				pr.Out.Header.Del(h)
 			}
+			if serving, _ := pr.In.Context().Value(profileServingKey{}).(string); serving != "" {
+				signProfileServing(pr.Out, serving)
+				telemetry.PreserveTraceContext(pr.Out, pr.In)
+				return
+			}
 			// Re-emit identity only when (a) the app opted in via
 			// TrustCloudIdentity, and (b) the request came through the
 			// matrix tunnel: the tunnel ingress mark (or the logged
@@ -754,6 +765,7 @@ func (r *AppRegistry) register(name string, target *url.URL, meta AppMeta, trans
 	r.indexPath[name] = meta.IndexPath
 	r.capabilities[name] = meta.Capabilities
 	r.trustCloudIdentity[name] = meta.TrustCloudIdentity
+	r.profileVariants[name] = meta.ProfileVariants
 	if s := strings.TrimSpace(meta.SSOSecret); s != "" {
 		r.ssoSecrets[name] = s
 	} else {
@@ -881,6 +893,7 @@ func (r *AppRegistry) Unregister(name string) {
 	delete(r.lanOnly, name)
 	delete(r.indexPath, name)
 	delete(r.capabilities, name)
+	delete(r.profileVariants, name)
 	delete(r.trustCloudIdentity, name)
 	delete(r.provisioningTokens, name)
 	delete(r.ssoSecrets, name)
@@ -918,6 +931,7 @@ func (r *AppRegistry) RegisterFromConfig(ac conf.AppConfig) error {
 		LANOnlyPaths:       ac.LANOnlyPaths,
 		IndexPath:          ac.IndexPath,
 		TrustCloudIdentity: ac.TrustCloudIdentity,
+		ProfileVariants:    ac.ProfileVariants,
 		SSOSecret:          ac.SSOSecret,
 		ExposeTokenSHA256:  ac.ExposeTokenSHA256,
 		ExposeExpires:      ac.ExposeExpires,
@@ -928,6 +942,9 @@ func (r *AppRegistry) RegisterFromConfig(ac conf.AppConfig) error {
 	}
 	if scheme == "" {
 		scheme = "http"
+	}
+	if ac.ProfileVariants && scheme != "http" && scheme != "https" {
+		return fmt.Errorf("app %q: profile variants require an HTTP console mount", ac.Name)
 	}
 	var err error
 	switch scheme {
@@ -1157,6 +1174,8 @@ func (r *AppRegistry) ProxyTo(c *gin.Context, name, rest string) {
 	healer := r.healer
 	grants := r.hostGrants
 	mcp := r.siteMCP[name]
+	profileMount := rp != nil && r.profileVariants[name]
+	secret := r.ssoSecrets[name]
 	r.mu.RUnlock()
 	// Expose-token guard (S487.2). Runs FIRST — before the intercepts,
 	// the reverse proxy and the tcp/egress WebSocket bridges — so a
@@ -1174,6 +1193,18 @@ func (r *AppRegistry) ProxyTo(c *gin.Context, name, rest string) {
 		}
 		// Never let the credential reach the upstream app.
 		c.Request.Header.Del(exposeTokenHeader)
+	}
+	profileServing := profileMount && profileVariantPath(rest)
+	if profileServing {
+		if !admitProfileServing(c.Request, rest, secret) {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), profileServingKey{}, secret))
+	} else {
+		c.Request.Header.Del(profileServingHeader)
+		c.Request.Header.Del("X-Variant-Read")
+		c.Request.Header.Del("X-Variant-Request")
 	}
 	// Two-rule cloud-side gate. Both rules apply only when the inbound
 	// request carries X-Forwarded-Prefix (i.e. came via cloudbox).
@@ -1198,7 +1229,7 @@ func (r *AppRegistry) ProxyTo(c *gin.Context, name, rest string) {
 		// the host owner or admitted by one of this app's rules in the
 		// host-grant copy. X-Periscope-Role is not consulted. A denial
 		// forces one re-pull first, so a just-made grant is honoured.
-		if requireLogin && !grants.AllowFresh(c.Request.Context(), name, c.Request.Header.Get("X-Periscope-User")) {
+		if requireLogin && !profileServing && !grants.AllowFresh(c.Request.Context(), name, c.Request.Header.Get("X-Periscope-User")) {
 			if mcp != nil && rest == siteMCPPath {
 				challengeSiteMCP(c, name)
 				return
@@ -1216,6 +1247,11 @@ func (r *AppRegistry) ProxyTo(c *gin.Context, name, rest string) {
 				return
 			}
 		}
+	}
+	if profileServing {
+		c.Request.URL.Path, c.Request.URL.RawPath = rest, ""
+		rp.ServeHTTP(c.Writer, c.Request)
+		return
 	}
 	// Per-app intercept (e.g. /_pool/capacity on the ollama mount).
 	// Runs after the cloud-side gate so intercepts inherit the same
