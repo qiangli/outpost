@@ -366,6 +366,7 @@ func appsAddCmd() *cobra.Command {
 	var (
 		url, target, scheme, host, socket, indexPath, icon  string
 		exposeTokenSHA256, exposeExpires                    string
+		mcpPortFlag                                         string
 		port                                                int
 		requireLogin, trustCloudIdentity, elevationRequired bool
 		profileVariants                                     bool
@@ -387,12 +388,21 @@ func appsAddCmd() *cobra.Command {
 			if err := validateExposeFlags(exposeTokenSHA256, exposeExpires); err != nil {
 				return err
 			}
+			var mcpPort uint64
+			if cmd.Flags().Changed("mcp-port") {
+				var err error
+				mcpPort, err = strconv.ParseUint(mcpPortFlag, 10, 16)
+				if err != nil {
+					return fmt.Errorf("--mcp-port %q is not an integer in 0–65535; retry with --mcp-port N set to the site's listener port (1–65535), or omit --mcp-port", mcpPortFlag)
+				}
+			}
 			ac := conf.AppConfig{
 				Name:               args[0],
 				Icon:               icon,
 				Scheme:             scheme,
 				Host:               host,
 				Port:               port,
+				MCPPort:            int(mcpPort),
 				Socket:             socket,
 				Allow:              allow,
 				IndexPath:          indexPath,
@@ -417,6 +427,7 @@ func appsAddCmd() *cobra.Command {
 	cmd.Flags().StringVar(&scheme, "scheme", "", "http | https | tcp | unix | npipe | egress | git")
 	cmd.Flags().StringVar(&host, "host", "", "Target host (default 127.0.0.1 for TCP schemes; ignored for egress)")
 	cmd.Flags().IntVar(&port, "port", 0, "Target port (required for TCP schemes; ignored for egress)")
+	cmd.Flags().StringVar(&mcpPortFlag, "mcp-port", "", "Site MCP loopback port for HTTP(S) apps (0 disables the site MCP)")
 	cmd.Flags().StringVar(&socket, "socket", "", "Socket path (required for unix / npipe)")
 	cmd.Flags().StringSliceVar(&allow, "allow", nil, "Allowlist: egress destination host | *.domain [:port]; git repo owner/repo or owner/* (repeatable or comma-separated; empty refuses all)")
 	cmd.Flags().StringVar(&icon, "icon", "", "URL to an icon image shown next to the tile in cloudbox")

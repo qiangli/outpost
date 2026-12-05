@@ -175,10 +175,10 @@ func ValidateApp(ac *conf.AppConfig) error {
 	}
 	if ac.MCPPort != 0 {
 		if ac.Scheme != "http" && ac.Scheme != "https" {
-			return badRequest("mcp_port is only supported for http/https apps (scheme %q)", ac.Scheme)
+			return badRequest("mcp_port is only supported for http/https apps (scheme %q); retry outpost_upsert_app without mcp_port or outpost apps add without --mcp-port", ac.Scheme)
 		}
 		if ac.MCPPort < 1 || ac.MCPPort > 65535 {
-			return badRequest("mcp_port %d is out of range", ac.MCPPort)
+			return badRequest("mcp_port %d is out of range; retry outpost_upsert_app with mcp_port set to the site's listener port (1–65535), or omit mcp_port", ac.MCPPort)
 		}
 	}
 	cleaned := ac.LANOnlyPaths[:0]
