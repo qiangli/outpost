@@ -838,6 +838,8 @@ github.com/qiangli/yamux/v5 v5.0.0 h1:c0Jbq9IkVOO0kD2n8cTlHHIRqKtyy5Gy08RR3uEoyU
 github.com/qiangli/yamux/v5 v5.0.0/go.mod h1:YmWeys9yLj7O+j3afOEuWqgda3tbg7NOLsLmBtvD//o=
 github.com/qiangli/yoke v0.0.0-20261206080955-1306090ccbcc h1:H2VGaUAbnDxa7tfH7mMcAiorgHWg8A89CfU8Enuj3SU=
 github.com/qiangli/yoke v0.0.0-20261206080955-1306090ccbcc/go.mod h1:Kk5E9xYE8btMpAaqu3L92a3A1eHi4Cg/A0UTaHuXmd0=
+github.com/qiangli/yoke v0.0.0-20261206093858-77b24deba435 h1:fOca41Rh2CcuJT71Lqivv5D6Rgk2p5U1hSaD2Aq0ohs=
+github.com/qiangli/yoke v0.0.0-20261206093858-77b24deba435/go.mod h1:Kk5E9xYE8btMpAaqu3L92a3A1eHi4Cg/A0UTaHuXmd0=
 github.com/qiangli/yoke/external/go-billy v0.0.0-20261111080334-d0ba2a1100d7 h1:cyULsC8OmrmUsSZK8pW+F9EbanFxoPHN49St0H9BV9A=
 github.com/qiangli/yoke/external/go-billy v0.0.0-20261111080334-d0ba2a1100d7/go.mod h1:Q0Q5T6VFoIzC2QCjcH2DnKhvD6lvneoJKxG0TYasq8E=
 github.com/qiangli/yoke/pkg/core v0.0.0-20261206080955-1306090ccbcc h1:7tjj42ge3LQ2WnJHKKVXfZJtu/sG6mYkJTMVhyhL9Zg=

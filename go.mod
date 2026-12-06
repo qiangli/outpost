@@ -23,7 +23,7 @@ require (
 	github.com/multiformats/go-multiaddr v0.16.0
 	github.com/pkg/sftp v1.13.10
 	github.com/qiangli/coreutils v0.0.0-20261204232423-44fd021d61bc
-	github.com/qiangli/yoke v0.0.0-20261206080955-1306090ccbcc
+	github.com/qiangli/yoke v0.0.0-20261206093858-77b24deba435
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/samber/lo v1.53.0
