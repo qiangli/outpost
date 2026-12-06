@@ -41,6 +41,7 @@ func (s *Server) registerTools() {
 	s.registerBundleTools()
 	s.registerAppstoreTools()
 	s.registerPeerImageTools()
+	s.registerChatAliases()
 }
 
 func (s *Server) registerResources() {

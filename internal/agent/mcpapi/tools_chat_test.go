@@ -5,16 +5,23 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/qiangli/outpost/internal/agent"
+	"github.com/qiangli/outpost/internal/agent/admincore"
+	"github.com/qiangli/outpost/internal/agent/conf"
 	"github.com/qiangli/outpost/internal/agent/mesh"
 	"github.com/qiangli/outpost/internal/agent/peerplane"
 )
 
-func TestChatToolsReadAndQueue(t *testing.T) {
+func newTestMeshChat(t *testing.T, contact string) *mesh.Chat {
+	t.Helper()
 	priv, _, err := crypto.GenerateEd25519Key(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -23,12 +30,11 @@ func TestChatToolsReadAndQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer host.Close()
+	t.Cleanup(func() { _ = host.Close() })
 	pub, _, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const contact = "contact@example.test"
 	chat, err := mesh.NewChat(host, mesh.ChatConfig{
 		Dir: t.TempDir(), Owner: "owner@example.test", TicketKey: pub,
 		IsMember: func(value string) bool { return value == contact },
@@ -39,20 +45,67 @@ func TestChatToolsReadAndQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return chat
+}
+
+func connectTestChatMCP(t *testing.T, chat *mesh.Chat) *mcp.ClientSession {
+	t.Helper()
 	const token = "test-bearer"
-	httpSrv, server := newTestMCP(t, token)
-	server.registerChatTools(chat)
-	ctx := t.Context()
+	configPath := filepath.Join(t.TempDir(), "agent.json")
+	if err := conf.SaveFile(configPath, &conf.FileConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	core, err := admincore.New(admincore.Deps{
+		ConfigPath: configPath,
+		Apps:       agent.NewAppRegistry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpSrv, err := New(Deps{Chat: chat, Core: core, Token: token, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpSrv := httptest.NewServer(mcpSrv.Handler())
+	t.Cleanup(httpSrv.Close)
+
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:   httpSrv.URL,
 		HTTPClient: &http.Client{Transport: &bearerRT{token: token, base: http.DefaultTransport}},
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "dev"}, nil)
-	session, err := client.Connect(ctx, transport, nil)
+	session, err := client.Connect(t.Context(), transport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer session.Close()
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func TestMeshToolsReadAndQueue(t *testing.T) {
+	const contact = "contact@example.test"
+	chat := newTestMeshChat(t, contact)
+	session := connectTestChatMCP(t, chat)
+	ctx := t.Context()
+
+	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	descByName := map[string]string{}
+	for _, tl := range tools.Tools {
+		descByName[tl.Name] = tl.Description
+	}
+	for _, name := range []string{"mesh_send", "mesh_read", "mesh_list"} {
+		desc, ok := descByName[name]
+		if !ok {
+			t.Fatalf("missing tool %q", name)
+		}
+		if !strings.Contains(desc, "outpost mesh direct message, not circle chat") {
+			t.Errorf("%s description = %q, want substring %q", name, desc, "outpost mesh direct message, not circle chat")
+		}
+	}
+
 	call := func(name string, args map[string]any) any {
 		t.Helper()
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
@@ -61,12 +114,12 @@ func TestChatToolsReadAndQueue(t *testing.T) {
 		}
 		return result.StructuredContent
 	}
-	sent, ok := call("chat_send", map[string]any{"contact": contact, "text": "hello"}).(map[string]any)
+	sent, ok := call("mesh_send", map[string]any{"contact": contact, "text": "hello"}).(map[string]any)
 	id, hasID := sent["id"].(string)
 	if !ok || !hasID || id == "" || sent["status"] != "queued" || sent["to"] != "steward" {
 		t.Fatalf("send response = %v", sent)
 	}
-	read, ok := call("chat_read", map[string]any{"contact": contact}).(map[string]any)
+	read, ok := call("mesh_read", map[string]any{"contact": contact}).(map[string]any)
 	if !ok {
 		t.Fatalf("read response = %v", read)
 	}
@@ -78,12 +131,79 @@ func TestChatToolsReadAndQueue(t *testing.T) {
 	if !ok || message["id"] != id {
 		t.Fatalf("cached message = %v", messages[0])
 	}
-	list, ok := call("chat_list", map[string]any{}).(map[string]any)
+	list, ok := call("mesh_list", map[string]any{}).(map[string]any)
 	if !ok {
 		t.Fatalf("list response = %v", list)
 	}
 	contacts, ok := list["contacts"].([]any)
 	if !ok || len(contacts) != 1 || contacts[0] != contact {
 		t.Fatalf("list response = %v", list)
+	}
+}
+
+func TestChatToolsAreRefusingAliases(t *testing.T) {
+	const contact = "contact@example.test"
+	chat := newTestMeshChat(t, contact)
+
+	for _, tc := range []struct {
+		name string
+		chat *mesh.Chat
+	}{
+		{name: "with_mesh_chat", chat: chat},
+		{name: "without_mesh_chat", chat: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := connectTestChatMCP(t, tc.chat)
+			cases := []struct {
+				alias    string
+				meshTool string
+				args     map[string]any
+			}{
+				{
+					alias:    "chat_send",
+					meshTool: "mesh_send",
+					args:     map[string]any{"contact": contact, "text": "do not queue"},
+				},
+				{
+					alias:    "chat_send",
+					meshTool: "mesh_send",
+					args:     map[string]any{"message": "circle-chat-shaped-payload"},
+				},
+				{
+					alias:    "chat_read",
+					meshTool: "mesh_read",
+					args:     map[string]any{"contact": contact},
+				},
+				{
+					alias:    "chat_read",
+					meshTool: "mesh_read",
+					args:     map[string]any{"limit": 10},
+				},
+				{
+					alias:    "chat_list",
+					meshTool: "mesh_list",
+					args:     map[string]any{},
+				},
+			}
+			for _, c := range cases {
+				body, isErr := callJSON(t, session, c.alias, c.args)
+				if !isErr {
+					t.Fatalf("%s(%v) succeeded with %q, want refusal error", c.alias, c.args, body)
+				}
+				for _, want := range []string{
+					"now belong to bashy circle chat",
+					"call " + c.meshTool,
+					"mesh direct message",
+					"bashy's " + c.alias + " for circle chat",
+				} {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s(%v) error = %q, missing %q", c.alias, c.args, body, want)
+					}
+				}
+			}
+		})
+	}
+	if got := chat.List(); len(got) != 0 {
+		t.Fatalf("refused chat_send still mutated mesh chat cache: %v", got)
 	}
 }
