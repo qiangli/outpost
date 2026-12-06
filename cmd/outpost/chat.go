@@ -87,7 +87,7 @@ func chatCmd() *cobra.Command {
 				text = args[1]
 			}
 			in := map[string]string{"contact": args[0], "text": text, "to": role, "request_id": requestID}
-			if err := runMeshTool(cmd.Context(), "chat_send", in, &out); err != nil {
+			if err := meshToolRunner(cmd.Context(), "mesh_send", in, &out); err != nil {
 				return err
 			}
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", out.ID, out.Status)
@@ -109,7 +109,7 @@ func chatCmd() *cobra.Command {
 				Messages []mesh.ChatItem `json:"messages"`
 			}
 			in := map[string]string{"contact": args[0], "since": since}
-			if err := runMeshTool(cmd.Context(), "chat_read", in, &out); err != nil {
+			if err := meshToolRunner(cmd.Context(), "mesh_read", in, &out); err != nil {
 				return err
 			}
 			w := cmd.OutOrStdout()
@@ -135,7 +135,7 @@ func chatCmd() *cobra.Command {
 			var out struct {
 				Contacts []string `json:"contacts"`
 			}
-			if err := runMeshTool(cmd.Context(), "chat_list", struct{}{}, &out); err != nil {
+			if err := meshToolRunner(cmd.Context(), "mesh_list", struct{}{}, &out); err != nil {
 				return err
 			}
 			w := cmd.OutOrStdout()
