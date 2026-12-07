@@ -997,10 +997,11 @@ func startCmd() *cobra.Command {
 			hostGrants := agent.NewHostGrants(hostGrantOwner(fc))
 			chat := startMeshChat(fc, filepath.Dir(cfgPath), meshHost, meshRdv, hostGrants)
 			mcpSrv, err := mcpapi.New(mcpapi.Deps{
-				Chat:    chat,
-				Core:    core,
-				Token:   mcpToken,
-				Version: agent.ReadBuildInfo().Short(),
+				Chat:         chat,
+				ChatUnpaired: fc.AccessToken == "",
+				Core:         core,
+				Token:        mcpToken,
+				Version:      agent.ReadBuildInfo().Short(),
 				RotateFn: func() (string, error) {
 					// Re-load the FileConfig from disk so any other write
 					// since boot is respected, then rotate atomically.

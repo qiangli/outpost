@@ -82,6 +82,77 @@ func connectTestChatMCP(t *testing.T, chat *mesh.Chat) *mcp.ClientSession {
 	return session
 }
 
+func connectUnpairedChatMCP(t *testing.T) *mcp.ClientSession {
+	t.Helper()
+	const token = "test-bearer"
+	configPath := filepath.Join(t.TempDir(), "agent.json")
+	if err := conf.SaveFile(configPath, &conf.FileConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	core, err := admincore.New(admincore.Deps{
+		ConfigPath: configPath,
+		Apps:       agent.NewAppRegistry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpSrv, err := New(Deps{Chat: nil, ChatUnpaired: true, Core: core, Token: token, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpSrv := httptest.NewServer(mcpSrv.Handler())
+	t.Cleanup(httpSrv.Close)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:   httpSrv.URL,
+		HTTPClient: &http.Client{Transport: &bearerRT{token: token, base: http.DefaultTransport}},
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "dev"}, nil)
+	session, err := client.Connect(t.Context(), transport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func TestUnpairedMeshSendToolFailsWithPairingCommand(t *testing.T) {
+	session := connectUnpairedChatMCP(t)
+	body, isErr := callJSON(t, session, "mesh_send", map[string]any{"contact": "contact@example.test", "text": "hello"})
+	if !isErr {
+		t.Fatalf("mesh_send succeeded with %q, want unpaired error", body)
+	}
+	for _, want := range []string{"not paired", "outpost register"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("mesh_send error = %q, missing %q", body, want)
+		}
+	}
+}
+
+func TestUnpairedDaemonChatFailsWithPairingCommand(t *testing.T) {
+	// The daemon API is the MCP endpoint over HTTP; this exercises it
+	// through an HTTP client session against a temp-home unpaired server.
+	session := connectUnpairedChatMCP(t)
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"mesh_send", map[string]any{"contact": "contact@example.test", "text": "hello"}},
+		{"mesh_read", map[string]any{"contact": "contact@example.test"}},
+		{"mesh_list", map[string]any{}},
+		{"chat_send", map[string]any{"contact": "contact@example.test", "text": "hello"}},
+	} {
+		body, isErr := callJSON(t, session, tc.name, tc.args)
+		if !isErr {
+			t.Fatalf("%s succeeded with %q, want unpaired error", tc.name, body)
+		}
+		for _, want := range []string{"not paired", "outpost register"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s error = %q, missing %q", tc.name, body, want)
+			}
+		}
+	}
+}
+
 func TestMeshToolsReadAndQueue(t *testing.T) {
 	const contact = "contact@example.test"
 	chat := newTestMeshChat(t, contact)

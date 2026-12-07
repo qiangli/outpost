@@ -25,6 +25,13 @@ import (
 	"github.com/qiangli/outpost/internal/agent/peerticket"
 )
 
+// UnpairedChatMessage is the single failure for a direct chat attempt on
+// an outpost that is not paired. It names the cause and the pairing command.
+const UnpairedChatMessage = "this outpost is not paired: direct chat requires pairing — run `outpost register` to pair this outpost"
+
+// ErrUnpairedChat is returned by every direct chat send path when unpaired.
+var ErrUnpairedChat = errors.New(UnpairedChatMessage)
+
 const (
 	ChatProtocol  protocol.ID = "/dhnt/chat/1"
 	maxChatText               = 8 << 10

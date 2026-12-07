@@ -58,6 +58,10 @@ type Server struct {
 	upgrader *upgrade.Worker
 	ledger   *upgrade.Ledger
 
+	// chatUnpaired is true when chat tools are stubs because this
+	// outpost is not paired.
+	chatUnpaired bool
+
 	// peersFn returns the daemon's current discovery cache snapshot.
 	// Wired by main.go when discovery is on; nil otherwise (then the
 	// outpost://peers resource just returns an empty list).
@@ -77,13 +81,17 @@ type Server struct {
 // Upgrader + Ledger are the cloudbox-upgrade surface. Nil on unpaired
 // hosts (and the corresponding tools simply don't register).
 type Deps struct {
-	Chat     *mesh.Chat // nil when mesh chat is unavailable
-	Core     *admincore.Server
-	Token    string
-	Version  string
-	RotateFn func() (string, error)
-	Upgrader *upgrade.Worker
-	Ledger   *upgrade.Ledger
+	Chat *mesh.Chat // nil when mesh chat is unavailable
+	// ChatUnpaired is true when Chat is nil because this outpost is not
+	// paired. Then mesh_send/read/list register as stubs that fail with
+	// mesh.ErrUnpairedChat instead of being absent.
+	ChatUnpaired bool
+	Core         *admincore.Server
+	Token        string
+	Version      string
+	RotateFn     func() (string, error)
+	Upgrader     *upgrade.Worker
+	Ledger       *upgrade.Ledger
 	// PeersFn returns the daemon's current discovery cache snapshot
 	// (typically discovery.Cache.Snapshot()). Nil when discovery is
 	// off; the outpost://peers resource then returns an empty list.
@@ -112,6 +120,7 @@ func New(deps Deps) (*Server, error) {
 	s := &Server{
 		core:            deps.Core,
 		token:           deps.Token,
+		chatUnpaired:    deps.ChatUnpaired && deps.Chat == nil,
 		rotateFn:        deps.RotateFn,
 		upgrader:        deps.Upgrader,
 		ledger:          deps.Ledger,
@@ -126,6 +135,8 @@ func New(deps Deps) (*Server, error) {
 	s.registerTools()
 	if deps.Chat != nil {
 		s.registerChatTools(deps.Chat)
+	} else if s.chatUnpaired {
+		s.registerUnpairedChatTools()
 	}
 	s.registerResources()
 
