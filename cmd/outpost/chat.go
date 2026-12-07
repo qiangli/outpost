@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -62,6 +63,32 @@ func startMeshChat(fc *conf.FileConfig, stateDir string, host *mesh.Host, rdv *m
 	return chat
 }
 
+// requireChatPaired fails with the unpaired message when the local
+// outpost has no access token. An explicit --host/--token/--remote or env
+// target may name a different (paired) daemon, so the check is skipped then.
+func requireChatPaired() error {
+	if rootDialOpts.Host != "" || rootDialOpts.Token != "" || rootDialOpts.Remote != "" {
+		return nil
+	}
+	for _, k := range []string{"OUTPOST_HOST", "OUTPOST_ADMIN_ADDR", "OUTPOST_MCP_TOKEN"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return nil
+		}
+	}
+	path, err := conf.DefaultConfigPath()
+	if err != nil {
+		return mesh.ErrUnpairedChat
+	}
+	fc, err := conf.LoadClientFile(path)
+	if err != nil {
+		return err
+	}
+	if fc == nil || strings.TrimSpace(fc.AccessToken) == "" {
+		return mesh.ErrUnpairedChat
+	}
+	return nil
+}
+
 func chatCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "chat", Short: "Send and read direct messages over the mesh"}
 	var role, requestID string
@@ -75,6 +102,9 @@ func chatCmd() *cobra.Command {
 			return cobra.ExactArgs(2)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireChatPaired(); err != nil {
+				return err
+			}
 			var out mesh.ChatItem
 			var text string
 			if stdin {
@@ -105,6 +135,9 @@ func chatCmd() *cobra.Command {
 		Use: "read CONTACT", Short: "Read locally cached messages",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireChatPaired(); err != nil {
+				return err
+			}
 			var out struct {
 				Messages []mesh.ChatItem `json:"messages"`
 			}
@@ -132,6 +165,9 @@ func chatCmd() *cobra.Command {
 	list := &cobra.Command{
 		Use: "list", Short: "List cached conversations", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := requireChatPaired(); err != nil {
+				return err
+			}
 			var out struct {
 				Contacts []string `json:"contacts"`
 			}

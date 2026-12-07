@@ -66,9 +66,36 @@ func (s *Server) registerChatAliases() {
 				alias, meshTool, alias,
 			),
 		}, func(_ context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+			if s.chatUnpaired {
+				return nil, nil, mesh.ErrUnpairedChat
+			}
 			return nil, nil, refusedChatAliasError(alias, meshCall)
 		})
 	}
+}
+
+// registerUnpairedChatTools registers mesh_send/read/list as stubs that
+// always fail with the unpaired message, so a daemon API or MCP caller on
+// an unpaired outpost gets the cause and fix instead of an unknown tool.
+func (s *Server) registerUnpairedChatTools() {
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "mesh_send",
+		Description: "Queue a direct message for delivery when the contact is reachable (outpost mesh direct message, not circle chat).",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ meshSendIn) (*mcp.CallToolResult, mesh.ChatItem, error) {
+		return nil, mesh.ChatItem{}, mesh.ErrUnpairedChat
+	})
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "mesh_read",
+		Description: "Read a direct message conversation from the local offline cache (outpost mesh direct message, not circle chat).",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ meshReadIn) (*mcp.CallToolResult, meshReadOut, error) {
+		return nil, meshReadOut{}, mesh.ErrUnpairedChat
+	})
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "mesh_list",
+		Description: "List locally cached direct message conversations (outpost mesh direct message, not circle chat).",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, meshListOut, error) {
+		return nil, meshListOut{}, mesh.ErrUnpairedChat
+	})
 }
 
 func (s *Server) registerChatTools(chat *mesh.Chat) {
