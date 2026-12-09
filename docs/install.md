@@ -11,9 +11,10 @@ runs `bashy self install`. A download that fails, a checksum list that does
 not list the archive exactly once, a malformed entry, or a mismatch all stop
 the installer before anything is extracted or installed, and each refusal
 names its cause and its fix. A mirror named with `BASHY_RELEASE_BASE` or
-`--base-url` may supply the archive, but by default the digests still come
-from the public release; only an explicit `BASHY_RELEASE_CHECKSUMS=mirror`
-lets a mirror you trust supply its own checksums (for an offline LAN).
+`--base-url` supplies the archive and, by default, its checksums too (you chose
+that mirror, and it may be an offline LAN); set
+`BASHY_RELEASE_CHECKSUMS=github` to verify the mirror's archive against the
+public release's checksums instead.
 
 `https://dhnt.io/install.sh` only redirects to `scripts/install.sh` in the
 outpost repository on GitHub. To verify the script itself against a tagged

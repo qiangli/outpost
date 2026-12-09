@@ -4,11 +4,11 @@
 # BASHY_RELEASE_BASE (or --base-url) names a local mirror laid out like the GitHub
 # release download base: <base>/latest (the tag), <base>/<tag>/<asset>,
 # <base>/<tag>/checksums.txt. It may be an http(s) URL or a local directory. The
-# mirror supplies the archive, but the checksums that verify it are fetched by
-# default from the public release over HTTPS (never from a hub):
-# BASHY_RELEASE_CHECKSUMS=github (the default) uses the upstream digests, and
-# only an explicit BASHY_RELEASE_CHECKSUMS=mirror lets a mirror the user has
-# chosen to trust supply its own checksums for an offline LAN.
+# mirror then supplies the archive AND its checksums by default: the person
+# chose that mirror and it may be an offline LAN with no route to GitHub.
+# BASHY_RELEASE_CHECKSUMS=github verifies the mirror's archive against the
+# public release's checksums over HTTPS instead. Without a mirror, archive and
+# checksums always come from the public release (never from a hub).
 #
 # An outpost this user already has in INSTALL_DIR (any older release, running or
 # not) is upgraded in place: stopped, replaced, restarted, and its version
@@ -87,7 +87,7 @@ base="https://github.com/$REPO/releases/download/$release"
 if [ -n "$mirror" ]; then
     mirror_fetch "$release/$asset" "$tmpdir/$asset"
     [ -s "$tmpdir/$asset" ] || die "mirror archive $release/$asset is empty (nothing was installed)." "Check the mirror copy of $asset, or unset BASHY_RELEASE_BASE to download from the public release, then re-run the installer."
-    case "${BASHY_RELEASE_CHECKSUMS:-github}" in
+    case "${BASHY_RELEASE_CHECKSUMS:-mirror}" in
         github) download "$base/checksums.txt" "$tmpdir/checksums.txt" "checksums.txt for release $release" ;;
         mirror) mirror_fetch "$release/checksums.txt" "$tmpdir/checksums.txt" ;;
         *) die "BASHY_RELEASE_CHECKSUMS must be 'github' or 'mirror', not '${BASHY_RELEASE_CHECKSUMS:-}' (nothing was installed)." "Set BASHY_RELEASE_CHECKSUMS=github to verify against the public release (recommended), or =mirror only for a mirror you trust, then re-run the installer." ;;
