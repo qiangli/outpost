@@ -1733,14 +1733,21 @@ func SaveFile(path string, fc *FileConfig) error {
 	// dependency.
 	_ = rotateJournal(path)
 
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	// CreateTemp uses 0600 independent of a permissive process umask and
+	// never reuses a stale temporary file with broader permissions.
+	f, err := os.CreateTemp(filepath.Dir(path), ".agent-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
 	if err := json.NewEncoder(f).Encode(fc.persistable()); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
