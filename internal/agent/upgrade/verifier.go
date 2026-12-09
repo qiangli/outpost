@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +68,16 @@ func (v releaseVerifier) Verify(env Envelope, manifestPath string, _ agent.Build
 	bundlePath := filepath.Join(dir, "attestation.json")
 	run := v.run
 	if run == nil {
+		// The build-identity check needs the GitHub CLI. Without it the
+		// release is still accepted on the checks already passed (address
+		// and checksum resolved from the public release over HTTPS, never
+		// the hub's), so a machine without gh keeps upgrading; the gap is
+		// logged with the fix.
+		if _, err := exec.LookPath("gh"); err != nil {
+			slog.Warn("upgrade: release build identity not checked: GitHub CLI not installed; accepted on the public release checksum",
+				"release", tag, "fix", "install the GitHub CLI (gh) to also verify the release's build identity")
+			return nil
+		}
 		run = func(ctx context.Context, args ...string) error {
 			return exec.CommandContext(ctx, "gh", args...).Run()
 		}
