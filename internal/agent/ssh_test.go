@@ -52,6 +52,7 @@ func newTestSSHServerOpts(t *testing.T, auth hostauth.Authenticator, cloudboxSta
 	if cloudboxStamps {
 		engine.Use(func(c *gin.Context) {
 			c.Request.Header.Set("X-Periscope-Role", "admin")
+			c.Request.Header.Set("X-Periscope-User", "owner@example.com")
 			// Cloudbox stamps arrive through the tunnel ingress.
 			c.Request = c.Request.WithContext(TunnelIngressConnContext(c.Request.Context(), nil))
 			c.Next()
@@ -69,6 +70,7 @@ func newTestSSHServerOpts(t *testing.T, auth hostauth.Authenticator, cloudboxSta
 
 	engine.GET("/ssh", sshHandler(sshHandlerDeps{
 		HostKey:            signer,
+		Grants:             NewHostGrants("owner@example.com"),
 		Auth:               auth,
 		AllowLocalForward:  allowLocalForward,
 		AllowRemoteForward: allowRemoteForward,

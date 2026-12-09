@@ -33,6 +33,7 @@ func newIngressFixture(t *testing.T) *ingressFixture {
 		t.Fatal(err)
 	}
 	apps := NewAppRegistry()
+	apps.SetHostGrants(NewHostGrants("owner@example.com"))
 	engine := gin.New()
 	RegisterRoutes(engine.Group("/"), Deps{Apps: apps, SSHHostKey: signer})
 	local := httptest.NewServer(engine)
@@ -79,6 +80,7 @@ func (f *ingressFixture) sshNoAuth(t *testing.T, viaIngress bool, role string) b
 	hdr := http.Header{}
 	if role != "" {
 		hdr.Set("X-Periscope-Role", role)
+		hdr.Set("X-Periscope-User", "owner@example.com")
 	}
 	c, status := f.dialWS(t, viaIngress, "/ssh", hdr)
 	if c == nil {
