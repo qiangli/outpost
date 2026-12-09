@@ -242,6 +242,11 @@ func startCmd() *cobra.Command {
 			// has its own 30s deadline; we use cmd.Context() here
 			// because the errgroup ctx isn't built yet.
 			fc, _ = tryReattach(cmd.Context(), fc, cfgPath)
+			if renewHostCredentials(cmd.Context(), cfgPath, time.Now()) {
+				if renewed, err := conf.LoadFile(cfgPath); err == nil && renewed != nil {
+					fc = renewed
+				}
+			}
 
 			// The first attachment supplies the host's default cloudbox
 			// identity in memory. Each attachment gets its own tunnel below.
@@ -1068,6 +1073,7 @@ func startCmd() *cobra.Command {
 			fmt.Fprintf(os.Stderr, "MCP endpoint: %s/mcp/\n", adminSrv.URL())
 
 			g, gctx := errgroup.WithContext(ctx)
+			g.Go(func() error { return runTokenRenewal(gctx, cfgPath, restartFn) })
 			// The cloud-side require_login gate judges the caller against
 			// the host-grant copy the legacy pairing and each attachment
 			// serve; until one arrives it admits the paired owner only.
