@@ -37,6 +37,7 @@ import (
 // hook, agent-config booleans, plus the streamlocal allowlist.
 type sshHandlerDeps struct {
 	HostKey            ssh.Signer
+	Grants             *HostGrants
 	AuthorizedKeysFile string
 	Auth               hostauth.Authenticator
 	AuthURL            string
@@ -104,6 +105,13 @@ type sshHandlerDeps struct {
 	AccessToken string
 }
 
+func sshGrants(apps *AppRegistry) *HostGrants {
+	if apps == nil {
+		return nil
+	}
+	return apps.hostGrants
+}
+
 // sshHandler is the agent's GET /ssh WebSocket endpoint. Cloudbox proxies
 // raw bytes through the matrix tunnel; this handler wraps the WS as a
 // net.Conn and hands it to an in-process golang.org/x/crypto/ssh server.
@@ -152,11 +160,15 @@ func sshHandler(deps sshHandlerDeps) gin.HandlerFunc {
 		// Direct-loopback access bypassing both falls through to the
 		// PasswordCallback OS-password gate.
 		cloudboxVouched := false
+		caller := ""
 		roleTrusted := ViaTunnelIngress(c.Request.Context()) ||
 			(deps.TrustLoopback != nil && deps.TrustLoopback())
 		if deps.TrustPeriscopeRole && roleTrusted {
 			periscopeRole := strings.TrimSpace(c.GetHeader("X-Periscope-Role"))
 			cloudboxVouched = periscopeRole == "admin" || periscopeRole == "user"
+			if cloudboxVouched {
+				caller = c.GetHeader("X-Periscope-User")
+			}
 		}
 		if !cloudboxVouched && deps.TicketVerifier != nil && len(deps.TicketPubkey) > 0 {
 			if tok := extractBearerTicket(c.Request); tok != "" {
@@ -167,6 +179,7 @@ func sshHandler(deps sshHandlerDeps) gin.HandlerFunc {
 				})
 				if verr == nil {
 					cloudboxVouched = true
+					caller = claims.Subject
 					slog.Info("ssh: peer-ticket accepted",
 						"remote", c.Request.RemoteAddr,
 						"sub", claims.Subject,
@@ -176,6 +189,27 @@ func sshHandler(deps sshHandlerDeps) gin.HandlerFunc {
 						"remote", c.Request.RemoteAddr,
 						"err", verr)
 				}
+			}
+		}
+		if cloudboxVouched {
+			// The locally held grant copy is the authority for this entry:
+			// a caller it does not admit is refused (the hub always states
+			// the caller it vouches for, so an empty one is refused too).
+			// With no rule copy at all there is nothing to decide against:
+			// the connection proceeds as it always has and the gap is
+			// recorded, so no feature the owner relies on is taken away.
+			known := deps.Grants != nil
+			switch {
+			case known && !deps.Grants.AllowFresh(c.Request.Context(), "ssh", caller):
+				slog.Warn("ssh: refusing vouched caller under local owner rules",
+					"caller", caller, "remote", c.Request.RemoteAddr,
+					"fix", "sign in as the host owner or ask the owner to grant ssh access")
+				c.String(http.StatusForbidden, "SSH caller is not admitted by the host owner's rules; sign in as the host owner or ask the owner to grant ssh access")
+				return
+			case !known:
+				slog.Warn("ssh: vouched caller not checked: no local rule copy",
+					"caller", caller, "remote", c.Request.RemoteAddr, "grants", deps.Grants != nil,
+					"fix", "pair the outpost so it holds its owner's rules (outpost pair)")
 			}
 		}
 
@@ -408,6 +442,7 @@ func ServeLANSSH(ctx context.Context, ln net.Listener, deps Deps) error {
 	}
 	handlerDeps := sshHandlerDeps{
 		HostKey:            deps.SSHHostKey,
+		Grants:             sshGrants(deps.Apps),
 		AuthorizedKeysFile: deps.SSHAuthorizedKeysFile,
 		Auth:               auth,
 		AuthURL:            deps.AuthURL,
@@ -447,6 +482,7 @@ func ServeLANSSHWS(ctx context.Context, ln net.Listener, deps Deps) error {
 	}
 	handlerDeps := sshHandlerDeps{
 		HostKey:            deps.SSHHostKey,
+		Grants:             sshGrants(deps.Apps),
 		Auth:               auth,
 		AuthURL:            deps.AuthURL,
 		AllowLocalForward:  deps.SSHAllowLocalForward,

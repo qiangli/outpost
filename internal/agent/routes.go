@@ -294,6 +294,7 @@ func RegisterRoutes(rg *gin.RouterGroup, deps Deps) {
 		// the OS-password gate; a browser origin is refused.
 		rg.GET("/ssh", localOriginGuard, sshHandler(sshHandlerDeps{
 			HostKey:            deps.SSHHostKey,
+			Grants:             sshGrants(apps),
 			Auth:               auth,
 			AuthURL:            deps.AuthURL,
 			AllowLocalForward:  deps.SSHAllowLocalForward,
