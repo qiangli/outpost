@@ -36,6 +36,7 @@ trap cleanup EXIT HUP INT TERM
 mkdir "$fixture/bin" "$fixture/payload" "$fixture/install dir" "$fixture/home" "$fixture/other"
 cat >"$fixture/bin/curl" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$2" >>"$FIXTURE/urls"
 cp "$FIXTURE/${2##*/}" "$4"
 EOF
 # The installing user is uid 1000; uid 2000 is another user, "avery".
@@ -110,7 +111,9 @@ exe="$fixture/install dir/outpost"
 
 run_install() {
     : >"$fixture/calls"
+    : >"$fixture/urls"
     FIXTURE="$fixture" HOME="$fixture/home" PATH="$fixture/bin:$PATH" SERVICE= NO_SERVICE= \
+        BASHY_RELEASE_CHECKSUMS="${BASHY_RELEASE_CHECKSUMS:-}" \
         "$installer" --version fixture --dir "$fixture/install dir" "$@" >"$fixture/out" 2>&1
 }
 fail() {
@@ -217,5 +220,73 @@ expect_out "  To remove it: sudo kill 4242 4243 && sudo rm -f -- '$fixture/other
 expect_out 'Installed outpost v2.0.0.'
 [ "$(cat "$fixture/calls")" = "$install_call" ]
 [ -x "$fixture/other/outpost" ]
+
+# --- checksum verification (fakes only; nothing is downloaded) --------------
+# A mismatch, a missing, duplicate or malformed entry, and a failed checksums
+# fetch all stop before the archive is extracted or the product installer runs,
+# and each refusal names its fix.
+cp "$fixture/checksums.txt" "$fixture/checksums.good"
+good_hash=$(awk '{print $1}' "$fixture/checksums.good")
+expect_refused() {
+    expect_out "$1"
+    expect_out 'Fix:'
+    [ ! -s "$fixture/calls" ] || fail 'the product installer ran despite a refused archive'
+    [ ! -e "$exe" ] || fail 'a refused archive was installed'
+}
+fresh
+printf '%s  %s\n' '0000000000000000000000000000000000000000000000000000000000000000' "$asset" >"$fixture/checksums.txt"
+if run_install; then echo 'expected a checksum mismatch to fail' >&2; exit 1; fi
+expect_refused 'archive sha256 mismatch'
+expect_out "expected 0000000000000000000000000000000000000000000000000000000000000000"
+cp "$fixture/checksums.good" "$fixture/checksums.txt"
+fresh
+printf '%s  %s\n' "$good_hash" 'bashy-other.tar.gz' >"$fixture/checksums.txt"
+if run_install; then echo 'expected a missing checksum entry to fail' >&2; exit 1; fi
+expect_refused 'does not list exactly one SHA-256 entry'
+cp "$fixture/checksums.good" "$fixture/checksums.txt"
+fresh
+cat "$fixture/checksums.good" "$fixture/checksums.good" >"$fixture/checksums.txt"
+if run_install; then echo 'expected a duplicate checksum entry to fail' >&2; exit 1; fi
+expect_refused 'does not list exactly one SHA-256 entry'
+cp "$fixture/checksums.good" "$fixture/checksums.txt"
+fresh
+printf '%s  %s\n' 'not-a-sha256' "$asset" >"$fixture/checksums.txt"
+if run_install; then echo 'expected a malformed checksum entry to fail' >&2; exit 1; fi
+expect_refused 'is malformed'
+cp "$fixture/checksums.good" "$fixture/checksums.txt"
+fresh
+mv "$fixture/checksums.txt" "$fixture/checksums.away"
+if run_install; then echo 'expected a failed checksums download to fail' >&2; exit 1; fi
+expect_refused 'failed to download checksums.txt for release fixture'
+mv "$fixture/checksums.away" "$fixture/checksums.txt"
+# An uppercase digest with the * binary marker is a valid checksums.txt entry.
+fresh
+printf '%s  *%s\n' "$(printf '%s' "$good_hash" | tr 'a-f' 'A-F')" "$asset" >"$fixture/checksums.txt"
+run_install || fail 'an uppercase *marker checksum entry was refused'
+expect_out 'Installed outpost v2.0.0.'
+cp "$fixture/checksums.good" "$fixture/checksums.txt"
+# A mirror may supply the archive, never (by default) the digests that verify
+# it: a mirror whose archive and checksums agree with each other but not with
+# the public release is refused, and the checksums came from GitHub over HTTPS.
+mkdir -p "$fixture/mirror/fixture"
+touch "$fixture/payload/extra"
+tar -czf "$fixture/mirror/fixture/$asset" -C "$fixture/payload" bashy outpost bash sh bash.real sh.real extra
+mirror_hash=$(if command -v sha256sum >/dev/null; then sha256sum "$fixture/mirror/fixture/$asset"; else shasum -a 256 "$fixture/mirror/fixture/$asset"; fi)
+printf '%s  %s\n' "${mirror_hash%% *}" "$asset" >"$fixture/mirror/fixture/checksums.txt"
+fresh
+if run_install --base-url "$fixture/mirror"; then echo 'expected a mirror archive that disagrees with the public checksums to fail' >&2; exit 1; fi
+expect_refused 'archive sha256 mismatch'
+grep -qxF 'https://github.com/qiangli/bashy/releases/download/fixture/checksums.txt' "$fixture/urls" \
+    || fail 'checksums were not fetched from the public release over HTTPS in mirror mode'
+# The same mirror installs only when the user explicitly trusts its checksums,
+# and a misspelt BASHY_RELEASE_CHECKSUMS is refused with its fix.
+fresh
+BASHY_RELEASE_CHECKSUMS=mirror run_install --base-url "$fixture/mirror" || fail 'explicit mirror checksums were refused'
+expect_out 'Installed outpost v2.0.0.'
+unset BASHY_RELEASE_CHECKSUMS
+fresh
+if BASHY_RELEASE_CHECKSUMS=bogus run_install --base-url "$fixture/mirror"; then echo 'expected a bad BASHY_RELEASE_CHECKSUMS to fail' >&2; exit 1; fi
+expect_refused "BASHY_RELEASE_CHECKSUMS must be 'github' or 'mirror'"
+unset BASHY_RELEASE_CHECKSUMS
 
 echo "install: all tests passed"

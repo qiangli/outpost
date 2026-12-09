@@ -4,8 +4,35 @@ Install bashy to get bashy and outpost together. The canonical install commands,
 Homebrew and Scoop channels, Linux package and tarball options, and current
 unsigned-binary guidance are in the [outpost README](../README.md#install).
 
-The macOS/Linux script installer downloads the matching bashy release archive,
-verifies it against `checksums.txt`, and runs `bashy self install`. The Windows
+The macOS/Linux script installer downloads the matching bashy release archive
+and `checksums.txt` from the same public GitHub release over HTTPS (never
+from the hub), verifies the archive against that checksum list, and only then
+runs `bashy self install`. A download that fails, a checksum list that does
+not list the archive exactly once, a malformed entry, or a mismatch all stop
+the installer before anything is extracted or installed, and each refusal
+names its cause and its fix. A mirror named with `BASHY_RELEASE_BASE` or
+`--base-url` may supply the archive, but by default the digests still come
+from the public release; only an explicit `BASHY_RELEASE_CHECKSUMS=mirror`
+lets a mirror you trust supply its own checksums (for an offline LAN).
+
+`https://dhnt.io/install.sh` only redirects to `scripts/install.sh` in the
+outpost repository on GitHub. To verify the script itself against a tagged
+release before running it, compare what the redirect serves with the file
+at that tag (pick the release tag you intend to install):
+
+```sh
+tag=v1.2.3   # replace with the release tag you intend to install
+curl -fsSL https://dhnt.io/install.sh -o install.sh
+curl -fsSL "https://raw.githubusercontent.com/qiangli/outpost/$tag/scripts/install.sh" -o install.sh.release
+cmp install.sh install.sh.release && echo "install.sh matches $tag"
+sh install.sh --version "$tag"
+```
+
+`cmp` printing nothing (and the `matches` line appearing) means the two
+files are identical. If they differ, do not run the first file: run the
+release copy with `sh install.sh.release --version "$tag"` instead, or
+pick the tag whose `scripts/install.sh` matches what you downloaded.
+The Windows
 PowerShell installer follows the same checksum-verified flow for the Windows
 zip. By default both leave outpost installed but dormant until `bashy login`;
 `--service` / `-Service` (or `SERVICE=1`) also registers the Outpost supervisor
