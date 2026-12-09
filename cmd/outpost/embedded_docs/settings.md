@@ -70,6 +70,14 @@ audiences differ — and the mapping is one-to-one.
 
 ## Inventory
 
+### Session proof
+
+| Field | File key | CLI | Effect |
+|---|---|---|---|
+| Require machine-issued proof for tunnel shell, clipboard and SSH | `strict_mode` (default `false`) | `outpost strict on\|off\|status` | Live |
+
+After a successful OS-password check, `/auth` returns a short-lived `session_proof`. A client passes it in `X-Outpost-Session-Proof` along with its signed-in identity. Strict mode checks both on the machine. Without strict mode, missing proof is logged and existing access continues. If strict mode refuses a session, sign in again with the machine's OS password.
+
 ### Pairing identity (portal-controlled)
 
 | Field | File key | CLI | UI | MCP | Effect |

@@ -20,6 +20,7 @@ func (fc *FileConfig) registerLogSecrets() {
 		{"OUTPOST_LLM_KEY", fc.ClusterLLMAPIKey},
 		{"OUTPOST_ADMIN_KEY", base64.StdEncoding.EncodeToString(fc.AdminSessionKey)},
 		{"OUTPOST_FILES_KEY", base64.StdEncoding.EncodeToString(fc.FilesSigningKey)},
+		{"OUTPOST_SESSION_PROOF_KEY", base64.StdEncoding.EncodeToString(fc.SessionProofKey)},
 	}
 	for _, value := range values {
 		_ = secrets.RegisterHostSecret(value.name, value.value)

@@ -29,8 +29,9 @@ type AuthRequest struct {
 
 // AuthResponse is the body of a successful POST /auth.
 type AuthResponse struct {
-	User string `json:"user"`
-	Role string `json:"role"` // "admin" or "user"
+	User         string `json:"user"`
+	Role         string `json:"role"` // "admin" or "user"
+	SessionProof string `json:"session_proof,omitempty"`
 }
 
 // AdminSet is a case-insensitive set of OAuth-identified emails used by
@@ -74,7 +75,7 @@ func (s AdminSet) Contains(email string) bool {
 //     login already proves the caller owns the box). If admins is
 //     non-empty it acts as an allowlist: callers whose
 //     X-Periscope-User is missing from the list are downgraded to user.
-func authHandler(auth hostauth.Authenticator, admins AdminSet, authURL string) gin.HandlerFunc {
+func authHandler(auth hostauth.Authenticator, admins AdminSet, authURL string, proofKey ...[]byte) gin.HandlerFunc {
 	currentUser, _ := hostauth.CurrentUser()
 	authURL = strings.TrimSpace(authURL)
 
@@ -126,7 +127,14 @@ func authHandler(auth hostauth.Authenticator, admins AdminSet, authURL string) g
 		if len(admins) > 0 && !admins.Contains(c.GetHeader("X-Periscope-User")) {
 			role = "user"
 		}
-		c.JSON(http.StatusOK, AuthResponse{User: currentUser, Role: role})
+		response := AuthResponse{User: currentUser, Role: role}
+		if len(proofKey) > 0 && len(proofKey[0]) >= 32 {
+			proof, err := issueSessionProof(proofKey[0], currentUser, c.GetHeader("X-Periscope-User"), time.Now())
+			if err == nil {
+				response.SessionProof = proof
+			}
+		}
+		c.JSON(http.StatusOK, response)
 	}
 }
 

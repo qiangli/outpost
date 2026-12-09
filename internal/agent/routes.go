@@ -5,7 +5,9 @@ package agent
 
 import (
 	"crypto/ed25519"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/ssh"
@@ -14,6 +16,31 @@ import (
 	"github.com/qiangli/outpost/internal/agent/peerhosts"
 	"github.com/qiangli/outpost/internal/agent/peerticket"
 )
+
+func sessionProofGate(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		// Direct SSH still has its own OS-password or local-key authentication.
+		if !ViaTunnelIngress(c.Request.Context()) {
+			c.Next()
+			return
+		}
+		proof := c.GetHeader(sessionProofHeader)
+		strict := deps.StrictMode != nil && deps.StrictMode()
+		if !strict {
+			if proof == "" {
+				slog.Warn("session proof absent", "route", c.FullPath(), "fix", "sign in again to refresh the session proof; enable strict mode to require it")
+			}
+			c.Next()
+			return
+		}
+		if err := verifySessionProof(deps.SessionProofKey, proof, c.GetHeader("X-Periscope-User"), time.Now()); err != nil {
+			slog.Warn("session proof refused", "route", c.FullPath(), "err", err, "fix", "sign in again with the machine OS password")
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "session proof required; sign in again with the machine OS password"})
+			return
+		}
+		c.Next()
+	}
+}
 
 // Deps is what `matrix-agent` (or a future host application) supplies to
 // the agent's local HTTP routes.
@@ -27,12 +54,14 @@ import (
 //     {user,password} and trusts the returned {user,role}. Admins is
 //     ignored on this path.
 type Deps struct {
-	AgentName string
-	Apps      *AppRegistry
-	Auth      hostauth.Authenticator
-	Admins    AdminSet
-	AuthURL   string
-	VNCAddr   string // default 127.0.0.1:5900
+	AgentName       string
+	Apps            *AppRegistry
+	Auth            hostauth.Authenticator
+	Admins          AdminSet
+	AuthURL         string
+	SessionProofKey []byte
+	StrictMode      func() bool
+	VNCAddr         string // default 127.0.0.1:5900
 
 	// Built-in route toggles. Zero value = enabled, so callers that don't
 	// care about toggling keep the old default-on behavior.
@@ -239,7 +268,7 @@ func RegisterRoutes(rg *gin.RouterGroup, deps Deps) {
 	// Credential check (cloud's /h/:host/elevate proxies here). When
 	// deps.AuthURL is set the agent delegates to it; otherwise it falls
 	// back to OS auth via hostauth. See Deps doc for the full contract.
-	rg.POST("/auth", authHandler(auth, deps.Admins, deps.AuthURL))
+	rg.POST("/auth", authHandler(auth, deps.Admins, deps.AuthURL, deps.SessionProofKey))
 
 	// Cloudbox-pushed self-upgrade. Only mounted when the daemon is
 	// paired (has an AccessToken — which is the universal "cloudbox
@@ -267,7 +296,7 @@ func RegisterRoutes(rg *gin.RouterGroup, deps Deps) {
 	// Tier-3 interactive shell. WS upgrade; the cloud also gates on
 	// RequireElevation before proxying. Disabled via the admin UI.
 	if !deps.ShellDisabled {
-		tunnel.GET("/shell", shellHandler())
+		tunnel.GET("/shell", sessionProofGate(deps), shellHandler())
 	}
 
 	// Tier-3 remote desktop. Binary WS ↔ TCP 5900.
@@ -280,8 +309,8 @@ func RegisterRoutes(rg *gin.RouterGroup, deps Deps) {
 	// clipboard so it works on plain-HTTP origins and works around
 	// macOS Screen Sharing's non-standard clipboard protocol.
 	if !deps.ClipboardDisabled {
-		tunnel.GET("/clipboard", clipboardHandler())
-		tunnel.POST("/clipboard", clipboardHandler())
+		tunnel.GET("/clipboard", sessionProofGate(deps), clipboardHandler())
+		tunnel.POST("/clipboard", sessionProofGate(deps), clipboardHandler())
 	}
 
 	// Real SSH endpoint reached over WebSocket through the matrix tunnel.
@@ -292,7 +321,7 @@ func RegisterRoutes(rg *gin.RouterGroup, deps Deps) {
 	if !deps.SSHDisabled && deps.SSHHostKey != nil {
 		// Off the ingress /ssh stays reachable (ssh-proxy) but falls to
 		// the OS-password gate; a browser origin is refused.
-		rg.GET("/ssh", localOriginGuard, sshHandler(sshHandlerDeps{
+		rg.GET("/ssh", localOriginGuard, sessionProofGate(deps), sshHandler(sshHandlerDeps{
 			HostKey:            deps.SSHHostKey,
 			Grants:             sshGrants(apps),
 			Auth:               auth,

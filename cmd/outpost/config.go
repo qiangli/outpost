@@ -76,6 +76,12 @@ func configShowCmd() *cobra.Command {
 			fmt.Printf("  %-26s  %s\n", "discovery_enabled", discOnOff)
 			row("discovery_http_listen_addr", view.DiscoveryHTTPListenAddr, "(off)")
 			fmt.Printf("  %-26s  %s\n", "peer_trust_policy", view.PeerTrustPolicy)
+			fmt.Println("Session proof")
+			if view.StrictMode {
+				fmt.Println("  strict_mode: on")
+			} else {
+				fmt.Println("  strict_mode: off")
+			}
 			if view.AssignedHostname != "" {
 				fmt.Printf("  %-26s  %s\n", "assigned_hostname", view.AssignedHostname)
 			}

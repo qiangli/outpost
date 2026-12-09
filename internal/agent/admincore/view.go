@@ -244,6 +244,7 @@ type SafeView struct {
 	LocalAddr   string                `json:"local_addr,omitempty"`
 	VNCAddr     string                `json:"vnc_addr,omitempty"`
 	AdminAddr   string                `json:"admin_addr,omitempty"`
+	StrictMode  bool                  `json:"strict_mode"`
 	// Wave 3A discovery knobs (all default off). The LAN sshd is a
 	// service unit now (outpost.sshd) — see ServiceUnitView.
 	DiscoveryEnabled        bool             `json:"discovery_enabled"`
@@ -349,6 +350,7 @@ func (s *Server) toSafeView(fc *conf.FileConfig) SafeView {
 		LocalAddr:   fc.LocalAddr,
 		VNCAddr:     fc.VNCAddr,
 		AdminAddr:   fc.AdminAddr,
+		StrictMode:  fc.StrictMode,
 		AdminUsers:  admins,
 		// Wave 3A discovery view.
 		DiscoveryEnabled:        fc.DiscoveryOn(),
