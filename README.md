@@ -28,6 +28,27 @@ against `checksums.txt`. The script installs bashy and outpost together.
 curl -fsSL https://dhnt.io/install.sh | sh
 ```
 
+`https://dhnt.io/install.sh` only redirects to `scripts/install.sh` in this
+repository on GitHub; the installer itself downloads its archive and
+`checksums.txt` from the public GitHub release over HTTPS (never from the
+hub), and stops before installing anything when the archive does not match
+the checksum for its release. To verify the script itself against a tagged
+release before running it, compare what the redirect serves with the file
+at that tag (pick the release tag you intend to install):
+
+```bash
+tag=v1.2.3   # replace with the release tag you intend to install
+curl -fsSL https://dhnt.io/install.sh -o install.sh
+curl -fsSL "https://raw.githubusercontent.com/qiangli/outpost/$tag/scripts/install.sh" -o install.sh.release
+cmp install.sh install.sh.release && echo "install.sh matches $tag"
+sh install.sh --version "$tag"
+```
+
+`cmp` printing nothing (and the `matches` line appearing) means the two
+files are identical. If they differ, do not run the first file: run the
+release copy with `sh install.sh.release --version "$tag"` instead, or
+pick the tag whose `scripts/install.sh` matches what you downloaded.
+
 **Windows (PowerShell):**
 
 ```powershell

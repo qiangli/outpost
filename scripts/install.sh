@@ -4,8 +4,11 @@
 # BASHY_RELEASE_BASE (or --base-url) names a local mirror laid out like the GitHub
 # release download base: <base>/latest (the tag), <base>/<tag>/<asset>,
 # <base>/<tag>/checksums.txt. It may be an http(s) URL or a local directory. The
-# mirror then supplies the archive AND its checksums (it is the trust anchor on
-# that LAN); BASHY_RELEASE_CHECKSUMS=github keeps the upstream digests instead.
+# mirror then supplies the archive AND its checksums by default: the person
+# chose that mirror and it may be an offline LAN with no route to GitHub.
+# BASHY_RELEASE_CHECKSUMS=github verifies the mirror's archive against the
+# public release's checksums over HTTPS instead. Without a mirror, archive and
+# checksums always come from the public release (never from a hub).
 #
 # An outpost this user already has in INSTALL_DIR (any older release, running or
 # not) is upgraded in place: stopped, replaced, restarted, and its version
@@ -43,43 +46,63 @@ if command -v curl >/dev/null 2>&1; then
     fetch() { curl -fsSL "$1" -o "$2"; }
 elif command -v wget >/dev/null 2>&1; then
     fetch() { wget -q -O "$2" "$1"; }
-else echo 'need curl or wget' >&2; exit 1; fi
+else echo 'need curl or wget' >&2; echo 'Fix: install curl or wget, then re-run the installer.' >&2; exit 1; fi
+# die CAUSE FIX: every refusal names what went wrong and what to do next.
+die() { echo "install: $1" >&2; echo "Fix: $2" >&2; exit 1; }
+# download URL DEST LABEL: fetch one release file over HTTPS or stop.
+download() {
+    if ! fetch "$1" "$2"; then
+        die "failed to download $3 from $1 (nothing was installed from it)." "Check your network connection and that the release exists at https://github.com/$REPO/releases, then re-run the installer."
+    fi
+    [ -s "$2" ] || die "downloaded $3 from $1 is empty (nothing was installed from it)." "Re-run the installer; if it stays empty, download the file yourself from https://github.com/$REPO/releases and check it before installing."
+}
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
 # mirror_fetch PATH DEST: read <mirror>/PATH over http(s) or from a directory.
 case "$mirror" in
-    '') mirror_fetch() { echo 'no mirror configured' >&2; exit 1; } ;;
-    http://*|https://*) mirror_fetch() { fetch "${mirror%/}/$1" "$2"; } ;;
-    *) [ -d "$mirror" ] || { echo "mirror directory not found: $mirror" >&2; exit 1; }
-       mirror_fetch() { cp -- "${mirror%/}/$1" "$2"; } ;;
+    '') mirror_fetch() { die 'no mirror configured.' 'Unset BASHY_RELEASE_BASE to use the public release, or pass --base-url with a mirror directory or URL.'; } ;;
+    http://*|https://*) mirror_fetch() {
+        if ! fetch "${mirror%/}/$1" "$2"; then
+            die "failed to download $1 from mirror ${mirror%/}/$1 (nothing was installed from it)." "Check that the mirror is reachable and serves $1, or unset BASHY_RELEASE_BASE to use the public release at https://github.com/$REPO/releases, then re-run the installer."
+        fi
+    } ;;
+    *) [ -d "$mirror" ] || die "mirror directory not found: $mirror (nothing was installed)." "Create the directory, fix the --base-url or BASHY_RELEASE_BASE value, or unset BASHY_RELEASE_BASE to use the public release, then re-run the installer."
+       mirror_fetch() {
+           cp -- "${mirror%/}/$1" "$2" || die "failed to copy $1 from mirror directory $mirror (nothing was installed from it)." "Check that $mirror/$1 exists and is readable, or unset BASHY_RELEASE_BASE to use the public release at https://github.com/$REPO/releases, then re-run the installer."
+       } ;;
 esac
 if [ -z "$release" ] || [ "$release" = latest ]; then
     if [ -n "$mirror" ]; then
         mirror_fetch latest "$tmpdir/latest"
         release=$(tr -d '[:space:]' < "$tmpdir/latest")
     else
-        fetch "https://api.github.com/repos/$REPO/releases/latest" "$tmpdir/release.json"
+        download "https://api.github.com/repos/$REPO/releases/latest" "$tmpdir/release.json" 'the latest-release record'
         release=$(sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' "$tmpdir/release.json" | head -n 1)
     fi
+    [ -n "$release" ] || die 'could not determine the latest release tag (nothing was installed).' "Pin a release yourself, for example: sh install.sh --version vX.Y.Z with a tag from https://github.com/$REPO/releases, then re-run."
 fi
-case "$release" in ''|*[!A-Za-z0-9._-]*) echo 'invalid release tag' >&2; exit 1 ;; esac
+case "$release" in ''|*[!A-Za-z0-9._-]*) die "invalid release tag '$release' (nothing was installed)." "Use a release tag from https://github.com/$REPO/releases, for example: sh install.sh --version vX.Y.Z, then re-run." ;; esac
 asset="bashy-$os-$arch.tar.gz"
 base="https://github.com/$REPO/releases/download/$release"
 if [ -n "$mirror" ]; then
     mirror_fetch "$release/$asset" "$tmpdir/$asset"
-    if [ "${BASHY_RELEASE_CHECKSUMS:-mirror}" = github ]; then
-        fetch "$base/checksums.txt" "$tmpdir/checksums.txt"
-    else
-        mirror_fetch "$release/checksums.txt" "$tmpdir/checksums.txt"
-    fi
+    [ -s "$tmpdir/$asset" ] || die "mirror archive $release/$asset is empty (nothing was installed)." "Check the mirror copy of $asset, or unset BASHY_RELEASE_BASE to download from the public release, then re-run the installer."
+    case "${BASHY_RELEASE_CHECKSUMS:-mirror}" in
+        github) download "$base/checksums.txt" "$tmpdir/checksums.txt" "checksums.txt for release $release" ;;
+        mirror) mirror_fetch "$release/checksums.txt" "$tmpdir/checksums.txt" ;;
+        *) die "BASHY_RELEASE_CHECKSUMS must be 'github' or 'mirror', not '${BASHY_RELEASE_CHECKSUMS:-}' (nothing was installed)." "Set BASHY_RELEASE_CHECKSUMS=github to verify against the public release (recommended), or =mirror only for a mirror you trust, then re-run the installer." ;;
+    esac
 else
-    fetch "$base/$asset" "$tmpdir/$asset"
-    fetch "$base/checksums.txt" "$tmpdir/checksums.txt"
+    download "$base/$asset" "$tmpdir/$asset" "$asset for release $release"
+    download "$base/checksums.txt" "$tmpdir/checksums.txt" "checksums.txt for release $release"
 fi
-expected=$(awk -v asset="$asset" '$2==asset {print $1}' "$tmpdir/checksums.txt")
-[ "${#expected}" = 64 ] || { echo 'missing or duplicate archive checksum' >&2; exit 1; }
-if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmpdir/$asset" | awk '{print $1}'); else actual=$(shasum -a 256 "$tmpdir/$asset" | awk '{print $1}'); fi
-[ "$actual" = "$expected" ] || { echo 'archive sha256 mismatch' >&2; exit 1; }
+entries=$(awk -v a="$asset" '{n=$2; sub(/^\*/, "", n); if (n==a) c++} END {print c+0}' "$tmpdir/checksums.txt")
+[ "$entries" = 1 ] || die "checksums.txt for release $release does not list exactly one SHA-256 entry for $asset (found $entries); the archive was not installed." "Re-run the installer to fetch checksums.txt again from $base/checksums.txt. If it still does not list $asset exactly once, do not install: the release is incomplete or has been altered, so download only from https://github.com/$REPO/releases."
+expected=$(awk -v a="$asset" '{n=$2; sub(/^\*/, "", n); if (n==a) print tolower($1)}' "$tmpdir/checksums.txt")
+case "$expected" in *[!0-9a-f]*|'') die "the SHA-256 entry for $asset in checksums.txt for release $release is malformed; the archive was not installed." "Re-run the installer to fetch checksums.txt again from $base/checksums.txt. If it stays malformed, do not install: download the archive and checksums.txt yourself from https://github.com/$REPO/releases and compare them with sha256sum." ;; esac
+[ "${#expected}" = 64 ] || die "the SHA-256 entry for $asset in checksums.txt for release $release is malformed (not 64 hex digits); the archive was not installed." "Re-run the installer to fetch checksums.txt again from $base/checksums.txt. If it stays malformed, do not install: download the archive and checksums.txt yourself from https://github.com/$REPO/releases and compare them with sha256sum."
+if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmpdir/$asset" | awk '{print $1}'); elif command -v shasum >/dev/null 2>&1; then actual=$(shasum -a 256 "$tmpdir/$asset" | awk '{print $1}'); else die 'no SHA-256 tool (sha256sum or shasum) was found, so the archive cannot be verified and was not installed.' 'Install coreutils (sha256sum) or Perl (shasum), then re-run the installer.'; fi
+[ "$actual" = "$expected" ] || die "archive sha256 mismatch for $asset in release $release: expected $expected from $base/checksums.txt, but the downloaded archive hashes to $actual; the archive was not installed." "Delete any partial download and re-run the installer. If the mismatch repeats, the archive or checksums.txt may have been altered: do not install it, and download $asset and checksums.txt directly from https://github.com/$REPO/releases/download/$release/ instead of any mirror."
 # Extract the whole verified archive (as install.ps1 does): on Linux, bash and sh
 # are launchers whose payloads (bash.real, sh.real) ship beside them, and
 # `bashy self install` probes every member before installing the product.
