@@ -23,7 +23,9 @@ import (
 // host OS (PAM / dscl / LogonUserW) to an external HTTP endpoint that
 // owns its own application-level user list.
 type FileConfig struct {
-	AgentName string `json:"agent_name"`
+	AgentName       string `json:"agent_name"`
+	StrictMode      bool   `json:"strict_mode,omitempty"`
+	SessionProofKey []byte `json:"session_proof_key,omitempty"`
 	// PortalURL is the canonical HTTP(S) origin used for portal API calls.
 	// It is independent of the matrix tunnel endpoint below: ServerPort may
 	// be the tunnel port (for example 7000), not the portal's HTTPS port.
@@ -1873,6 +1875,25 @@ func EnsureAdminSessionKey(path string, fc *FileConfig) ([]byte, error) {
 		}
 	}
 	return fc.AdminSessionKey, nil
+}
+
+// EnsureSessionProofKey keeps the elevation signing key on this machine.
+func EnsureSessionProofKey(path string, fc *FileConfig) ([]byte, error) {
+	if fc == nil {
+		return nil, fmt.Errorf("nil FileConfig; load the outpost configuration first")
+	}
+	if len(fc.SessionProofKey) >= 32 {
+		return fc.SessionProofKey, nil
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("generate session proof key: %w; retry after checking OS randomness", err)
+	}
+	fc.SessionProofKey = key
+	if err := SaveFile(path, fc); err != nil {
+		return nil, fmt.Errorf("save session proof key: %w; check configuration file permissions", err)
+	}
+	return key, nil
 }
 
 // EnsureFilesSigningKey returns fc.FilesSigningKey, generating a fresh

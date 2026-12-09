@@ -134,7 +134,7 @@ func newRootCmd(version string) *cobra.Command {
 		outboundCmd(), jobsCmd(), fgCmd(), bgCmd(), killCmd(), runCmd(),
 		clusterCmd(), sandboxCmd(), departCmd(), poolCmd(), kubectlCmd(), moveCmd(),
 		// MCP-client CLI parity (Phase 1.5):
-		appsCmd(), builtinsCmd(), configCmd(), pageCmd(), statusCmd(), servicesCmd(), unpairCmd(), satelliteCmd(), restartCmd(), mcpCmd(), tokenCmd(),
+		appsCmd(), builtinsCmd(), configCmd(), strictCmd(), pageCmd(), statusCmd(), servicesCmd(), unpairCmd(), satelliteCmd(), restartCmd(), mcpCmd(), tokenCmd(),
 		remoteCmd(), meshCmd(), chatCmd(), mirrorCmd(), shardCmd(), bundleCmd(), appstoreCmd(),
 		docsCmd(), gitCmd(), shellCmd(), versionCmd(), upgradeCmd(), rollbackCmd(), buildCmd(), bashyCmd(),
 		supervisordCmd(), serviceCmd(), doctorCmd(), verifyCmd(),
@@ -224,6 +224,10 @@ func startCmd() *cobra.Command {
 			}
 			if fc == nil {
 				fc = &conf.FileConfig{}
+			}
+			proofKey, err := conf.EnsureSessionProofKey(cfgPath, fc)
+			if err != nil {
+				return fmt.Errorf("initialize local session proof: %w", err)
 			}
 
 			// Layer-1 defense: opportunistically reassert this outpost's
@@ -1331,10 +1335,18 @@ func startCmd() *cobra.Command {
 			// ran in no-op mode.
 			engine.Use(telemetry.Tracing("outpost"))
 			agent.RegisterRoutes(engine.Group("/"), agent.Deps{
-				AgentName:             cfg.AgentName,
-				Apps:                  apps,
-				Admins:                admins,
-				AuthURL:               cfg.AuthURL,
+				AgentName:       cfg.AgentName,
+				Apps:            apps,
+				Admins:          admins,
+				AuthURL:         cfg.AuthURL,
+				SessionProofKey: proofKey,
+				StrictMode: func() bool {
+					current, err := conf.LoadFile(cfgPath)
+					if err != nil {
+						return true
+					}
+					return current.StrictMode
+				},
 				VNCAddr:               cfg.VNCAddr,
 				ShellDisabled:         !fc.ShellOn(),
 				DesktopDisabled:       !fc.DesktopOn(),
