@@ -132,7 +132,7 @@ func newRootCmd(version string) *cobra.Command {
 		startCmd(), registerCmd(), stopCmd(), disableCmd(), enableCmd(),
 		sshProxyCmd(), sshConfigCmd(), sshTreeCmd(), sshdCmd(), scpCmd(), shasumCmd(), reachCmd(), connectCmd(),
 		outboundCmd(), jobsCmd(), fgCmd(), bgCmd(), killCmd(), runCmd(),
-		clusterCmd(), departCmd(), poolCmd(), kubectlCmd(), moveCmd(),
+		clusterCmd(), sandboxCmd(), departCmd(), poolCmd(), kubectlCmd(), moveCmd(),
 		// MCP-client CLI parity (Phase 1.5):
 		appsCmd(), builtinsCmd(), configCmd(), pageCmd(), statusCmd(), servicesCmd(), unpairCmd(), satelliteCmd(), restartCmd(), mcpCmd(), tokenCmd(),
 		remoteCmd(), meshCmd(), chatCmd(), mirrorCmd(), shardCmd(), bundleCmd(), appstoreCmd(),
