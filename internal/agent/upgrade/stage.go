@@ -30,9 +30,7 @@ func StageFromURL(ctx context.Context, dst, srcURL, expectedSHA string, client *
 	if err != nil || u.Scheme != "https" {
 		return errors.New("source URL must be https://")
 	}
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client = httpsClient(client)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srcURL, nil)
 	if err != nil {
 		return err
@@ -85,8 +83,33 @@ func writeAndVerify(dst string, src io.Reader, expectedSHA string) error {
 	if expectedSHA != "" {
 		got := hex.EncodeToString(hasher.Sum(nil))
 		if !strings.EqualFold(strings.TrimSpace(expectedSHA), got) {
-			return fmt.Errorf("sha256 mismatch: expected %s, got %s", expectedSHA, got)
+			return fmt.Errorf("sha256 mismatch: expected %s, got %s; retry with the matching published artifact and checksum", expectedSHA, got)
 		}
 	}
 	return nil
+}
+
+func validSHA256(sum string) bool {
+	decoded, err := hex.DecodeString(sum)
+	return err == nil && len(decoded) == sha256.Size
+}
+
+func httpsClient(client *http.Client) *http.Client {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	secure := *client
+	secure.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return errors.New("release download redirected away from HTTPS; use an HTTPS release address")
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("too many release redirects; retry from the public release")
+		}
+		return nil
+	}
+	return &secure
 }

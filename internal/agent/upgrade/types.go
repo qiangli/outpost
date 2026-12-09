@@ -2,18 +2,11 @@
 // (`outpost upgrade`, `outpost rollback`) and the cloudbox-pushed
 // daemon route (POST /admin/upgrade).
 //
-// The wire shape (Envelope) is what cloudbox sends. The worker
+// The resolved Envelope describes the published artifacts. The worker
 // (Worker) owns serialized in-process state — one upgrade at a time,
 // last-release-id dedup, a JSONL ledger of every attempt. The Stage /
 // Probe helpers are the deterministic file-level steps both the CLI
 // and the worker reuse.
-//
-// Trust model: the daemon trusts cloudbox to push valid URLs and
-// matching sha256s. The URL must be https, the sha256 must verify on
-// download, and the candidate binary must self-identify as an outpost
-// build via `version --json`. A future ArtifactVerifier hook (signed
-// release manifests) is wired in but defaults to a no-op so the daemon
-// can ship before signing infrastructure exists.
 package upgrade
 
 import (
@@ -22,27 +15,14 @@ import (
 	"strings"
 )
 
-// Envelope is what cloudbox POSTs to /admin/upgrade. Every field
-// except MinFrom is required; the daemon returns 400 if any of
-// {release_id, url, sha256, commit} is empty.
+// Envelope describes an artifact after source resolution. Fleet notifications
+// supply a release tag; the public release supplies the artifact metadata.
 type Envelope struct {
 	Companions []Companion `json:"companions,omitempty"`
-	// ReleaseID is cloudbox's opaque identifier for this artifact
-	// (e.g. "v0.42.1-abc1234"). Used purely for dedup + ledger
-	// correlation — the daemon doesn't parse it.
-	ReleaseID string `json:"release_id"`
-	// URL must be HTTPS. The daemon refuses http://, file://, or
-	// anything else.
-	URL string `json:"url"`
-	// SHA256 of the artifact body (hex). Mandatory here even though
-	// the CLI variant treats it as optional — a cloudbox push without
-	// an integrity check is not acceptable.
-	SHA256 string `json:"sha256"`
-	// Commit is the outpost source sha (short or full) the candidate's
-	// BuildInfo must expose, NOT the bashy/product release repository sha.
-	// Probe rejects the candidate if its self-reported
-	// commit doesn't match, defending against URL/SHA collisions
-	// against an unrelated build.
+	ReleaseID  string      `json:"release_id"`
+	URL        string      `json:"url"`
+	SHA256     string      `json:"sha256"`
+	// Commit is the outpost source revision expected by the candidate probe.
 	Commit string `json:"commit"`
 	// MinFrom optionally constrains "this upgrade only applies to
 	// hosts already running at least this commit." The daemon
@@ -50,12 +30,7 @@ type Envelope struct {
 	// release requires migration state from a prior version.
 	MinFrom string `json:"min_from,omitempty"`
 
-	// Force marks an operator-blessed apply: set by cloudbox (or the
-	// local `outpost upgrade apply` CLI) when the OPERATOR explicitly
-	// chose to apply this envelope right now. Never set by the
-	// GH-Action release webhook (those are advisory, not
-	// operator-blessed). An explicit approval bypasses the manual
-	// repair gate, but never the downgrade or integrity guards.
+	// Force records local operator approval. Fleet notifications cannot set it.
 	Force bool `json:"force,omitempty"`
 
 	// BuildTime is the RFC3339 timestamp of the target artifact's
@@ -104,15 +79,16 @@ func (e Envelope) Validate() error {
 type Status string
 
 const (
-	StatusAccepted      Status = "accepted"       // upgrade queued; worker goroutine running
-	StatusReplay        Status = "replay"         // same release_id we just handled; idempotent no-op
-	StatusInFlight      Status = "in_flight"      // another upgrade is currently running
-	StatusSameCommit    Status = "same_commit"    // current daemon is already on this commit
-	StatusDisabled      Status = "disabled"       // refused: dirty build or package-manager-owned binary
-	StatusMinFrom       Status = "min_from"       // current commit is older than envelope.min_from
-	StatusPendingManual Status = "pending_manual" // verified target recorded, awaiting operator approval
-	StatusQuarantined   Status = "quarantined"    // release was auto-reverted on this host; refuse re-apply
-	StatusDowngrade     Status = "downgrade"      // candidate is not strictly newer than the running build; deliberate rollback only via `outpost rollback`
+	StatusResolutionFailed Status = "release_resolution_failed"
+	StatusAccepted         Status = "accepted"       // upgrade queued; worker goroutine running
+	StatusReplay           Status = "replay"         // same release_id we just handled; idempotent no-op
+	StatusInFlight         Status = "in_flight"      // another upgrade is currently running
+	StatusSameCommit       Status = "same_commit"    // current daemon is already on this commit
+	StatusDisabled         Status = "disabled"       // refused: dirty build or package-manager-owned binary
+	StatusMinFrom          Status = "min_from"       // current commit is older than envelope.min_from
+	StatusPendingManual    Status = "pending_manual" // verified target recorded, awaiting operator approval
+	StatusQuarantined      Status = "quarantined"    // release was auto-reverted on this host; refuse re-apply
+	StatusDowngrade        Status = "downgrade"      // candidate is not strictly newer than the running build; deliberate rollback only via `outpost rollback`
 )
 
 // HTTPStatus maps an Apply outcome to the wire HTTP status. 202
@@ -122,6 +98,8 @@ const (
 // refusals with a human-readable reason.
 func (s Status) HTTPStatus() int {
 	switch s {
+	case StatusResolutionFailed:
+		return 502
 	case StatusAccepted, StatusPendingManual:
 		return 202
 	case StatusReplay:

@@ -101,7 +101,7 @@ func StageArchive(archive, binary string) (string, map[string]string, func(), er
 // StageReleasePair recognizes the one-product release URL. Legacy URLs remain
 // single-binary; a recognized new release fails closed if its archive is absent
 // or malformed. Both bytes and checksum come from the identical immutable tag.
-func StageReleasePair(ctx context.Context, rawURL, binary string, client *http.Client) (string, map[string]string, func(), error) {
+func StageReleasePair(ctx context.Context, rawURL, binary string, client *http.Client, token string) (string, map[string]string, func(), error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return "", nil, func() {}, err
@@ -122,9 +122,7 @@ func StageReleasePair(ctx context.Context, rawURL, binary string, client *http.C
 	if runtime.GOOS == "windows" {
 		archive = "bashy-windows-" + runtime.GOARCH + ".zip"
 	}
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client = httpsClient(client)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"checksums.txt", nil)
 	if err != nil {
 		return "", nil, func() {}, err
@@ -135,30 +133,41 @@ func StageReleasePair(ctx context.Context, rawURL, binary string, client *http.C
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", nil, func() {}, fmt.Errorf("release checksums: HTTP %d", resp.StatusCode)
+		return "", nil, func() {}, fmt.Errorf("release checksums: HTTP %d; retry with a published release carrying checksums.txt", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {
 		return "", nil, func() {}, err
+	}
+	if len(data) > 1<<20 {
+		return "", nil, func() {}, errors.New("release checksum manifest is too large; publish checksums.txt under 1 MiB")
 	}
 	digest := ""
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == archive {
 			if digest != "" {
-				return "", nil, func() {}, errors.New("duplicate archive checksum")
+				return "", nil, func() {}, errors.New("duplicate archive checksum; publish one checksum per release asset")
 			}
 			digest = fields[0]
 		}
 	}
-	if len(digest) != 64 {
-		return "", nil, func() {}, fmt.Errorf("missing sha256 for %s", archive)
+	if !validSHA256(digest) {
+		return "", nil, func() {}, fmt.Errorf("missing valid sha256 for %s; publish its checksum in checksums.txt", archive)
 	}
 	tmp, err := os.MkdirTemp(filepath.Dir(binary), ".outpost-release-*")
 	if err != nil {
 		return "", nil, func() {}, err
 	}
 	defer os.RemoveAll(tmp)
+	manifestPath := filepath.Join(tmp, "checksums.txt")
+	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
+		return "", nil, func() {}, fmt.Errorf("stage release manifest: %w; check staging directory permissions and space", err)
+	}
+	var verifier ArtifactVerifier = releaseVerifier{ctx: ctx, source: GitHubSource{HTTPClient: client, Token: token}}
+	if err := verifier.Verify(Envelope{ReleaseID: parts[0]}, manifestPath, agent.BuildInfo{}); err != nil {
+		return "", nil, func() {}, err
+	}
 	path := filepath.Join(tmp, archive)
 	if err := StageFromURL(ctx, path, base+archive, digest, client); err != nil {
 		return "", nil, func() {}, err

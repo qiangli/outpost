@@ -27,10 +27,8 @@ import (
 // on its next poll after the tunnel reconnects, it reconciles against
 // the latest release and self-upgrades if behind.
 //
-// It adds no new trust or policy. It reuses Worker.Apply, whose
-// same-commit / replay / quarantine checks make a poll a cheap no-op
-// whenever the host is already current. The envelope it builds is
-// advisory (Force=false), exactly like the release-webhook-driven push.
+// Paired hosts resolve the notified tag through the public release before
+// applying it. Unpaired hosts use the public resolver directly.
 
 const (
 	defaultPullInterval = 10 * time.Minute
@@ -118,31 +116,27 @@ func (p PullerConfig) checkOnce(ctx context.Context) {
 	if !ok {
 		return // 204 — no release on file, or none for this platform
 	}
-	// Safety net: the PULL path must NEVER move a host to a version that isn't
-	// strictly NEWER than what it runs. cloudbox's fleet "target" is just its
-	// latest-release record, which can lag or point at an older tag; a puller
-	// that blindly applied it would DOWNGRADE the host — exactly how a
-	// freshly-fixed Windows host got repeatedly yanked back to an old build,
-	// undoing the fix minutes after each manual upgrade. (The operator-driven
-	// PUSH path can still force a deliberate rollback; only this automatic pull
-	// is guarded.)
-	if ok, reason := shouldDeclinePulledTarget(agent.ReadBuildInfo(), env); ok {
-		slog.Info("upgrade puller: declining fleet target — not strictly newer (no auto-downgrade)",
-			"current", agent.ReadBuildInfo().Version, "target", env.ReleaseID, "reason", reason)
-		return
+	var res Result
+	if p.Resolve == nil {
+		res = p.Worker.applyReleaseHint(ctx, env.ReleaseID, env.Force)
+	} else {
+		// The unpaired path already resolves directly from the public release.
+		if decline, _ := shouldDeclinePulledTarget(agent.ReadBuildInfo(), env); decline {
+			return
+		}
+		res = p.Worker.Apply(ctx, env)
 	}
-	// A passive fleet observation is never an operator approval.
-	env.Force = false
-	res := p.Worker.Apply(ctx, env)
 	switch res.Status {
 	case StatusAccepted, StatusPendingManual:
 		slog.Info("upgrade puller: fleet target applied",
-			"status", res.Status, "release_id", env.ReleaseID, "commit", env.Commit)
+			"status", res.Status, "release_id", res.ReleaseID, "commit", res.Commit)
+	case StatusResolutionFailed:
+		slog.Warn("upgrade puller: public release unavailable", "detail", res.Detail)
 	default:
 		// same_commit / replay / disabled / min_from / in_flight — the
 		// expected steady-state no-ops.
 		slog.Debug("upgrade puller: target poll no-op",
-			"status", res.Status, "release_id", env.ReleaseID, "commit", env.Commit)
+			"status", res.Status, "release_id", res.ReleaseID, "commit", res.Commit)
 	}
 }
 

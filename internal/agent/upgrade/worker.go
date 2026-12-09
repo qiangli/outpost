@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/qiangli/outpost/internal/agent"
 )
 
@@ -75,14 +77,15 @@ type StateSnapshot struct {
 //     goroutine never mutates Worker fields after it's spawned (it
 //     just appends to the ledger and calls restart).
 type Worker struct {
-	repairs   *RepairLedger
-	automatic func() bool
-	state     State
-	restart   func()
-	ledger    *Ledger
-	client    *http.Client
-	logger    *slog.Logger
-	verifier  ArtifactVerifier
+	publicRelease GitHubSource
+	repairs       *RepairLedger
+	automatic     func() bool
+	state         State
+	restart       func()
+	ledger        *Ledger
+	client        *http.Client
+	logger        *slog.Logger
+	verifier      ArtifactVerifier
 
 	// confirmPath is where run() writes the auto-rollback watchdog marker
 	// after a swap (see pending_confirm.go). Empty disables the marker
@@ -109,14 +112,16 @@ type Worker struct {
 // Options configures a Worker. State and Restart are required;
 // everything else has a sensible zero default.
 type Options struct {
-	Repairs   *RepairLedger
-	Automatic func() bool
-	State     State
-	Restart   func()
-	Ledger    *Ledger
-	Client    *http.Client
-	Logger    *slog.Logger
-	Verifier  ArtifactVerifier // nil → NoopVerifier (today's cloudbox-as-root-of-trust)
+	// ReleaseToken optionally authenticates public GitHub release lookups.
+	ReleaseToken string
+	Repairs      *RepairLedger
+	Automatic    func() bool
+	State        State
+	Restart      func()
+	Ledger       *Ledger
+	Client       *http.Client
+	Logger       *slog.Logger
+	Verifier     ArtifactVerifier // optional additional check of the probed candidate
 	// ConfirmPath is where run() writes the auto-rollback watchdog marker
 	// after a swap. Empty disables the marker.
 	ConfirmPath string
@@ -137,7 +142,8 @@ func NewWorker(opts Options) (*Worker, error) {
 		return nil, errors.New("upgrade.NewWorker: Restart is required")
 	}
 	w := &Worker{
-		repairs: opts.Repairs, automatic: opts.Automatic,
+		publicRelease: GitHubSource{Platform: runtime.GOOS + "_" + runtime.GOARCH, Token: opts.ReleaseToken, HTTPClient: opts.Client},
+		repairs:       opts.Repairs, automatic: opts.Automatic,
 		state:       opts.State,
 		restart:     opts.Restart,
 		ledger:      opts.Ledger,
@@ -154,9 +160,6 @@ func NewWorker(opts Options) (*Worker, error) {
 	}
 	if w.logger == nil {
 		w.logger = slog.Default()
-	}
-	if w.verifier == nil {
-		w.verifier = NoopVerifier{}
 	}
 	w.lastReleaseID = seedLastReleaseID(w.ledger)
 	return w, nil
@@ -186,9 +189,39 @@ func seedLastReleaseID(l *Ledger) string {
 	return ""
 }
 
-// Apply is the single entry point. The route handler calls this
-// after binding the JSON body. Returns the wire Result; the handler
-// maps Status → HTTP code via HTTPStatus.
+// applyReleaseHint resolves fleet notifications before they can reach staging
+// or be recorded as actionable repair targets.
+func (w *Worker) applyReleaseHint(ctx context.Context, tag string, force bool) Result {
+	if force {
+		return Result{Status: "invalid", ReleaseID: tag, Detail: "omit force from the notification; run outpost upgrade locally for an operator-approved upgrade"}
+	}
+	if !semver.IsValid(tag) {
+		return Result{Status: "invalid", ReleaseID: tag, Detail: "send a published release_id version tag such as v1.2.3"}
+	}
+	st := w.state()
+	current := agent.BuildInfo{Version: st.CurrentVersion, VCSTime: st.CurrentVCSTime}
+	if tag == current.Version {
+		return Result{Status: StatusSameCommit, ReleaseID: tag, Commit: st.CurrentCommit, Detail: "daemon is already running " + tag}
+	}
+	// Check ordering before the public lookup and before a manual repair can be recorded.
+	// Normalize the development suffix used for a candidate that may be promoted.
+	targetBase := strings.TrimSuffix(tag, "-dev")
+	currentBase := strings.TrimSuffix(current.Version, "-dev")
+	if semver.IsValid(current.Version) && (semver.Compare(targetBase, currentBase) < 0 ||
+		targetBase == currentBase && tag != targetBase && current.Version == currentBase) {
+		return Result{Status: StatusDowngrade, ReleaseID: tag, Detail: fmt.Sprintf("release %s is older than running %s; select a newer release, or use outpost rollback", tag, current.Version)}
+	}
+	env, err := w.publicRelease.ResolveTag(ctx, tag)
+	if err != nil {
+		return Result{Status: StatusResolutionFailed, ReleaseID: tag, Detail: fmt.Sprintf("resolve public release %s: %v; check GitHub connectivity and retry with a published tag for this platform", tag, err)}
+	}
+	if decline, reason := ShouldDeclineCandidate(current, env.ReleaseID, env.BuildTime); decline {
+		return Result{Status: StatusDowngrade, ReleaseID: tag, Detail: reason}
+	}
+	return w.Apply(ctx, env)
+}
+
+// Apply queues an upgrade from a resolved source and returns its admission status.
 func (w *Worker) Apply(ctx context.Context, env Envelope) (result Result) {
 	defer func() {
 		if w.repairs != nil && result.Status != StatusAccepted && result.Status != StatusPendingManual && result.Status != StatusInFlight && result.Status != StatusSameCommit && result.Status != StatusReplay {
@@ -395,7 +428,7 @@ func (w *Worker) run(ctx context.Context, env Envelope, binaryPath, fromSHA, pen
 			companions[c.Name] = path
 		}
 	} else {
-		paired, members, cleanup, err := StageReleasePair(ctx, env.URL, binaryPath, w.client)
+		paired, members, cleanup, err := StageReleasePair(ctx, env.URL, binaryPath, w.client, w.publicRelease.Token)
 		if err != nil {
 			w.fail(env, "stage_failed", fromSHA, err)
 			return
@@ -414,10 +447,16 @@ func (w *Worker) run(ctx context.Context, env Envelope, binaryPath, fromSHA, pen
 		return
 	}
 
-	if err := w.verifier.Verify(env, candidate, build); err != nil {
-		_ = os.Remove(candidate)
-		w.fail(env, "verify_failed", fromSHA, err)
+	if IsPairedReleaseURL(env.URL) && productVersion(build.Version) != productVersion(env.ReleaseID) {
+		w.fail(env, "probe_failed", fromSHA, fmt.Errorf("candidate reports %s for public release %s; select a release with a matching Outpost build", build.Version, env.ReleaseID))
 		return
+	}
+
+	if w.verifier != nil {
+		if err := w.verifier.Verify(env, candidate, build); err != nil {
+			w.fail(env, "verify_failed", fromSHA, err)
+			return
+		}
 	}
 
 	previous := binaryPath + ".previous"
