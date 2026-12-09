@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/qiangli/yoke/pkg/gomod"
 	"io"
 	"net/http"
 	"net/url"
@@ -17,6 +16,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/qiangli/outpost/internal/agent"
+	"github.com/qiangli/yoke/pkg/gomod"
 )
 
 // DefaultRepo is the GitHub repository the direct-from-GitHub upgrade
@@ -30,34 +30,8 @@ const (
 	githubResolveTOut = 20 * time.Second
 )
 
-// GitHubSource resolves the latest published product release
-// into an Envelope the Worker / CLI swap flow can apply WITHOUT a
-// cloudbox in the loop.
-//
-// This is the fallback upgrade authority for the two cases the cloudbox
-// push/pull path structurally can't serve:
-//
-//   - an UNPAIRED host — no access_token, so no /api/v1/fleet/target to
-//     poll. `outpost upgrade` with no --from/--local resolves here.
-//   - the `outpost upgrade --direct` operator escape hatch on a paired
-//     host — deliberately bypassing fleet governance. An interactive
-//     operator standing at the box already holds OS-level authority over
-//     it, the same authority `outpost upgrade --from <url>` has always
-//     assumed; --direct is just that with the URL resolved for them.
-//
-// It produces the SAME Envelope shape the cloudbox release webhook
-// produces, so everything downstream is unchanged: StageFromURL verifies
-// the sha256, Probe rejects a candidate whose self-reported commit
-// doesn't match, RetainPrevious leaves a rollback copy, then the atomic
-// swap. The only thing that shifts is the artifact owner — GitHub
-// Releases over HTTPS instead of cloudbox.
-//
-// Deliberately NOT wired into an automatic background poller: a paired
-// host's automatic upgrades stay governed by the fleet (so cloudbox
-// keeps controlling canary→fleet rollout and min_from fences), and
-// an unpaired host self-upgrading silently could surprise
-// an operator who pinned a build on purpose. Direct resolution is an
-// explicit, interactive action.
+// GitHubSource resolves public release artifacts for the local platform. Both
+// fleet notifications and direct upgrades use the same release metadata.
 type GitHubSource struct {
 	// Repo is "owner/name"; empty → DefaultRepo.
 	Repo string
@@ -117,6 +91,18 @@ func (r ghRelease) assetURL(name string) string {
 // reading them straight off the terminal (no matching asset, rate
 // limited, etc.).
 func (g GitHubSource) Resolve(ctx context.Context) (Envelope, error) {
+	return g.resolve(ctx, "")
+}
+
+// ResolveTag resolves a specific published release for this platform.
+func (g GitHubSource) ResolveTag(ctx context.Context, tag string) (Envelope, error) {
+	if !semver.IsValid(tag) {
+		return Envelope{}, errors.New("release_id must be a published version tag such as v1.2.3")
+	}
+	return g.resolve(ctx, tag)
+}
+
+func (g GitHubSource) resolve(ctx context.Context, tag string) (Envelope, error) {
 	goos, goarch, ok := splitPlatform(g.Platform)
 	if !ok {
 		return Envelope{}, fmt.Errorf("malformed platform %q (want <goos>_<goarch>, e.g. darwin_arm64)", g.Platform)
@@ -126,9 +112,18 @@ func (g GitHubSource) Resolve(ctx context.Context) (Envelope, error) {
 		repo = DefaultRepo
 	}
 
-	rel, err := g.pickRelease(ctx, repo, goos, goarch)
+	var rel ghRelease
+	var err error
+	if tag == "" {
+		rel, err = g.pickRelease(ctx, repo, goos, goarch)
+	} else {
+		err = g.getJSON(ctx, g.base()+"/repos/"+repo+"/releases/tags/"+url.PathEscape(tag), &rel)
+	}
 	if err != nil {
 		return Envelope{}, err
+	}
+	if tag != "" && (rel.Draft || rel.TagName != tag) {
+		return Envelope{}, fmt.Errorf("release %s is unavailable; use a published release tag", tag)
 	}
 	if strings.TrimSpace(rel.TagName) == "" {
 		return Envelope{}, errors.New("latest release has no tag_name")
@@ -148,6 +143,13 @@ func (g GitHubSource) Resolve(ctx context.Context) (Envelope, error) {
 	shaURL := rel.assetURL(shaName)
 	if shaURL == "" {
 		return Envelope{}, fmt.Errorf("release %s has no sha256 sidecar %q — refusing to upgrade without an integrity check", rel.TagName, shaName)
+	}
+
+	if g.apiBase == "" && tag != "" && repo == DefaultRepo {
+		releaseBase := "https://github.com/" + repo + "/releases/download/" + url.PathEscape(tag) + "/"
+		if binURL != releaseBase+binName || shaURL != releaseBase+shaName {
+			return Envelope{}, fmt.Errorf("release %s has unexpected asset addresses; republish its binary and checksum on GitHub", tag)
+		}
 	}
 
 	sum, err := g.fetchSHA256(ctx, shaURL, binName)
@@ -171,7 +173,7 @@ func (g GitHubSource) Resolve(ctx context.Context) (Envelope, error) {
 		ReleaseID: rel.TagName,
 		URL:       binURL,
 		SHA256:    sum,
-		Commit:    commit,
+		Commit:    shortCommit(commit),
 		// The release's published date feeds the never-downgrade
 		// guard downstream as the candidate build time.
 		BuildTime: rel.PublishedAt,
@@ -277,7 +279,8 @@ func (g GitHubSource) resolveOutpostPin(ctx context.Context, repo, tag string) (
 					return shortCommit(t.Commit), nil
 				}
 				if t.Version != "" {
-					return g.resolveTagCommit(ctx, "qiangli/outpost", t.Version)
+					sha, err := g.resolveTagCommit(ctx, "qiangli/outpost", t.Version)
+					return shortCommit(sha), err
 				}
 			}
 		}
@@ -349,7 +352,7 @@ func (g GitHubSource) fetchReleases(ctx context.Context, repo string) ([]ghRelea
 	return rels, nil
 }
 
-// resolveTagCommit dereferences a tag ref to its commit sha (7-char),
+// resolveTagCommit dereferences a tag ref to its full commit SHA,
 // handling both lightweight tags (ref points straight at the commit)
 // and annotated tags (ref points at a tag object that points at the
 // commit) — the same two-hop dance release.yml does to read tag
@@ -361,7 +364,7 @@ func (g GitHubSource) resolveTagCommit(ctx context.Context, repo, tag string) (s
 			SHA  string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := g.getJSON(ctx, g.base()+"/repos/"+repo+"/git/ref/tags/"+tag, &ref); err != nil {
+	if err := g.getJSON(ctx, g.base()+"/repos/"+repo+"/git/ref/tags/"+url.PathEscape(tag), &ref); err != nil {
 		return "", err
 	}
 	sha := ref.Object.SHA
@@ -379,7 +382,7 @@ func (g GitHubSource) resolveTagCommit(ctx context.Context, repo, tag string) (s
 	if strings.TrimSpace(sha) == "" {
 		return "", errors.New("empty commit sha")
 	}
-	return shortCommit(sha), nil
+	return sha, nil
 }
 
 // fetchSHA256 downloads the `shasum -a 256`-format sidecar and returns
@@ -387,6 +390,9 @@ func (g GitHubSource) resolveTagCommit(ctx context.Context, repo, tag string) (s
 // sidecar is served from github.com/.../releases/download (not the API
 // host), so it doesn't count against the API rate limit.
 func (g GitHubSource) fetchSHA256(ctx context.Context, shaURL, binName string) (string, error) {
+	if g.apiBase == "" && !strings.HasPrefix(shaURL, "https://") {
+		return "", errors.New("publish the checksum at an HTTPS release address")
+	}
 	cctx, cancel := context.WithTimeout(ctx, githubResolveTOut)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet, shaURL, nil)
@@ -422,7 +428,7 @@ func parseSHA256Sidecar(body, binName string) (string, error) {
 		hex, name := fields[0], fields[len(fields)-1]
 		name = strings.TrimPrefix(name, "*") // shasum binary-mode marker
 		if base(name) == binName {
-			if len(hex) != 64 {
+			if !validSHA256(hex) {
 				return "", fmt.Errorf("sidecar digest for %s is not 64 hex chars", binName)
 			}
 			return hex, nil
@@ -465,10 +471,10 @@ func (g GitHubSource) getJSON(ctx context.Context, url string, out any) error {
 }
 
 func (g GitHubSource) client() *http.Client {
-	if g.HTTPClient != nil {
+	if g.apiBase != "" && g.HTTPClient != nil {
 		return g.HTTPClient
 	}
-	return http.DefaultClient
+	return httpsClient(g.HTTPClient)
 }
 
 func (g GitHubSource) base() string {

@@ -116,10 +116,21 @@ the retained <binary>.previous.`,
 					return err
 				}
 				ledger := upgrade.RepairLedger{Path: filepath.Join(filepath.Dir(path), "heals.jsonl")}
-				if err := resolveBashyRepair(cmd.Context(), ledger.Path, repairID); err != nil {
+				bashyRepair, err := resolveBashyRepair(cmd.Context(), ledger.Path, repairID)
+				if err != nil {
 					return err
 				}
 				return ledger.Approve(cmd.Context(), repairID, func(ctx context.Context, env upgrade.Envelope) error {
+					if !bashyRepair {
+						resolved, err := (upgrade.GitHubSource{
+							Platform: runtime.GOOS + "_" + runtime.GOARCH,
+							Token:    githubUpgradeToken(),
+						}).ResolveTag(ctx, env.ReleaseID)
+						if err != nil {
+							return fmt.Errorf("resolve repair release: %w; retry with a published GitHub release for this platform", err)
+						}
+						env = resolved
+					}
 					inner := upgradeCommand(true, env)
 					inner.SetArgs([]string{"--from", env.URL, "--sha256", env.SHA256, "--wait", waitFor.String()})
 					return inner.ExecuteContext(ctx)
@@ -213,7 +224,7 @@ the retained <binary>.previous.`,
 				candidate = paired
 				companions = members
 			} else if fromURL != "" {
-				paired, members, cleanup, err := upgrade.StageReleasePair(ctx, fromURL, before.BinaryPath, nil)
+				paired, members, cleanup, err := upgrade.StageReleasePair(ctx, fromURL, before.BinaryPath, nil, githubUpgradeToken())
 				if err != nil {
 					return err
 				}
@@ -479,10 +490,10 @@ func waitForBuildVersion(ctx context.Context, want, version string, max time.Dur
 
 // A reconcile can fail before the release service supplies its checksum. Resolve
 // that same pinned companion target on approval, then use the recorded pair.
-func resolveBashyRepair(ctx context.Context, path, id string) error {
+func resolveBashyRepair(ctx context.Context, path, id string) (bool, error) {
 	rows, err := agent.ReadHealRecords(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, row := range rows {
 		if row.ID != id || row.App != "bashy" {
@@ -491,25 +502,25 @@ func resolveBashyRepair(ctx context.Context, path, id string) error {
 		var evidence upgrade.RepairEvidence
 		b, err := json.Marshal(row.Evidence)
 		if err != nil {
-			return err
+			return true, err
 		}
 		if err = json.Unmarshal(b, &evidence); err != nil {
-			return err
+			return true, err
 		}
 		if upgrade.ValidateRepairTarget(evidence.Target) == nil {
-			return nil
+			return true, nil
 		}
 		tool, err := resolveBashyTool(ctx, bashyResolveOptions{Version: evidence.Target.ReleaseID})
 		if err != nil {
-			return err
+			return true, err
 		}
 		asset := tool.Assets[runtime.GOOS+"/"+runtime.GOARCH]
 		evidence.Target.URL = asset.URL
 		evidence.Target.SHA256 = asset.SHA256
 		if err := upgrade.ValidateRepairTarget(evidence.Target); err != nil {
-			return err
+			return true, err
 		}
-		return agent.UpdateHeal(path, id, func(saved *agent.HealRecord) error {
+		return true, agent.UpdateHeal(path, id, func(saved *agent.HealRecord) error {
 			if saved.Result == "repairing" || saved.Result == "healed" {
 				return errors.New("repair already running or healed")
 			}
@@ -517,5 +528,5 @@ func resolveBashyRepair(ctx context.Context, path, id string) error {
 			return nil
 		})
 	}
-	return nil
+	return false, nil
 }
