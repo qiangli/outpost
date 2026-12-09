@@ -23,15 +23,25 @@ func hostTunnelTargets(fc *conf.FileConfig, cfg *conf.Config) []hostTunnelTarget
 				continue
 			}
 			t := a.Tunnel
+			accessToken := t.AccessToken
+			if accessToken == "" {
+				accessToken = a.Token
+			}
 			targets = append(targets, hostTunnelTarget{config: agent.TunnelConfig{
 				ServerAddr: t.ServerAddr, ServerPort: t.ServerPort,
 				Protocol: t.Protocol, Token: t.Token, User: t.AgentName,
+				AccessToken: accessToken,
 			}, remotePort: t.RemotePort})
 		}
 		return targets
 	}
+	accessToken := ""
+	if fc != nil {
+		accessToken = fc.AccessToken
+	}
 	return []hostTunnelTarget{{config: agent.TunnelConfig{
 		ServerAddr: cfg.ServerAddr, ServerPort: cfg.ServerPort,
 		Protocol: cfg.Protocol, Token: cfg.Token, User: cfg.AgentName,
+		AccessToken: accessToken,
 	}, remotePort: cfg.RemotePort}}
 }

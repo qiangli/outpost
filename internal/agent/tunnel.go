@@ -26,10 +26,11 @@ import (
 // for the implementation but consistently refer to it as the matrix
 // tunnel everywhere else).
 type TunnelConfig struct {
-	ServerAddr string // required, e.g. "cloud.example.com"
-	ServerPort int    // default 7000
-	Token      string // shared secret with the cloudbox matrix-tunnel server
-	User       string // optional proxy-name prefix; sets ClientCommonConfig.User
+	ServerAddr  string // required, e.g. "cloud.example.com"
+	ServerPort  int    // default 7000
+	Token       string // shared secret with the cloudbox matrix-tunnel server
+	User        string // optional proxy-name prefix; sets ClientCommonConfig.User
+	AccessToken string // this host's scoped bearer, sent only in login metadata
 
 	// Protocol is the matrix-tunnel transport: "tcp" (default), "ws",
 	// or "wss". When ws/wss is selected the agent dials cloudbox's HTTPS
@@ -173,6 +174,9 @@ func newTunnelService(tc TunnelConfig, proxies []TCPProxy, visitors []STCPVisito
 			Method: v1.AuthMethodToken,
 			Token:  tc.Token,
 		},
+	}
+	if tc.AccessToken != "" {
+		common.Metadatas = map[string]string{"outpost_token": tc.AccessToken}
 	}
 	switch tc.Protocol {
 	case "websocket", "wss":
