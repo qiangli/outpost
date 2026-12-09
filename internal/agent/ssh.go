@@ -191,14 +191,26 @@ func sshHandler(deps sshHandlerDeps) gin.HandlerFunc {
 				}
 			}
 		}
-		if cloudboxVouched && !deps.Grants.AllowFresh(c.Request.Context(), "ssh", caller) {
-			// Record the decision before refusing the connection. The
-			// locally held grant copy is the authority for this entry.
-			slog.Warn("ssh: would refuse vouched caller under local owner rules",
-				"caller", caller, "remote", c.Request.RemoteAddr,
-				"fix", "sign in as the host owner or ask the owner to grant ssh access")
-			c.String(http.StatusForbidden, "SSH caller is not admitted by the host owner's rules; sign in as the host owner or ask the owner to grant ssh access")
-			return
+		if cloudboxVouched {
+			// The locally held grant copy is the authority for this entry:
+			// a caller it does not admit is refused (the hub always states
+			// the caller it vouches for, so an empty one is refused too).
+			// With no rule copy at all there is nothing to decide against:
+			// the connection proceeds as it always has and the gap is
+			// recorded, so no feature the owner relies on is taken away.
+			known := deps.Grants != nil
+			switch {
+			case known && !deps.Grants.AllowFresh(c.Request.Context(), "ssh", caller):
+				slog.Warn("ssh: refusing vouched caller under local owner rules",
+					"caller", caller, "remote", c.Request.RemoteAddr,
+					"fix", "sign in as the host owner or ask the owner to grant ssh access")
+				c.String(http.StatusForbidden, "SSH caller is not admitted by the host owner's rules; sign in as the host owner or ask the owner to grant ssh access")
+				return
+			case !known:
+				slog.Warn("ssh: vouched caller not checked: no local rule copy",
+					"caller", caller, "remote", c.Request.RemoteAddr, "grants", deps.Grants != nil,
+					"fix", "pair the outpost so it holds its owner's rules (outpost pair)")
+			}
 		}
 
 		// Loopback-only, reached only through the cloud's WS proxy. Same

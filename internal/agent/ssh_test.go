@@ -1189,3 +1189,40 @@ func TestAllowStreamlocalDest(t *testing.T) {
 		}
 	}
 }
+
+// A hub-vouched ssh caller the owner's local rules do not admit is refused
+// before the connection is upgraded; the owner keeps access; with no rule
+// copy the connection proceeds as before (no feature taken away) and the
+// gap is logged; an empty caller is refused (the hub always states one).
+func TestSSHVouchedCallerCheckedAgainstOwnerRules(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	do := func(grants *HostGrants, caller string) int {
+		r := gin.New()
+		r.GET("/ssh", sshHandler(sshHandlerDeps{
+			TrustPeriscopeRole: true,
+			TrustLoopback:      func() bool { return true },
+			Grants:             grants,
+		}))
+		req := httptest.NewRequest(http.MethodGet, "/ssh", nil)
+		req.Header.Set("X-Periscope-Role", "user")
+		if caller != "" {
+			req.Header.Set("X-Periscope-User", caller)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	grants := NewHostGrants("owner@example.test")
+	if code := do(grants, "stranger@example.test"); code != http.StatusForbidden {
+		t.Fatalf("stranger: status %d, want 403", code)
+	}
+	if code := do(grants, "owner@example.test"); code == http.StatusForbidden {
+		t.Fatal("the owner was refused")
+	}
+	if code := do(nil, "owner@example.test"); code == http.StatusForbidden {
+		t.Fatal("no rule copy must not take ssh away")
+	}
+	if code := do(grants, ""); code != http.StatusForbidden {
+		t.Fatalf("no stated caller: status %d, want 403 (the hub always states one)", code)
+	}
+}
