@@ -192,16 +192,25 @@ try {
         $installArgs += '--service'
         if ($User) { $installArgs += '--user' } else { $installArgs += '--system' }
     }
-    & (Join-Path $temp 'bashy.exe') @installArgs
-    if ($LASTEXITCODE -ne 0) {
-        $code = $LASTEXITCODE
+    # Windows PowerShell 5.1 turns native stderr into a terminating NativeCommandError under ErrorActionPreference 'Stop' when the caller redirects the installer's output (*>&1, as agent tool runners do). bashy writes progress to stderr, so judge this call by its exit code alone (as the helpers above already do), never by its stderr.
+    $installEAP = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & (Join-Path $temp 'bashy.exe') @installArgs
+        $installCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $installEAP
+    }
+    if ($installCode -ne 0) {
+        $code = $installCode
+        $fix = 'Fix: resolve the cause in the bashy output above, then re-run: & ([scriptblock]::Create((irm https://dhnt.io/install.ps1)))'
         if ($previous) {
             Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
             Move-Item -LiteralPath $previous -Destination $exe
             if ($wasRunning) { $null = Start-MyOutpost $wasSupervised }
-            throw "bashy self install failed ($code). The previous outpost $oldVersion is back in place."
+            throw "bashy self install failed ($code). The previous outpost $oldVersion is back in place. $fix"
         }
-        throw "bashy self install failed ($code)"
+        throw "bashy self install failed ($code). $fix"
     }
     $newVersion = if (Test-Path -LiteralPath $exe -PathType Leaf) { Get-OutpostVersion $exe } else { 'missing' }
     $wantVersion = Get-OutpostVersion (Join-Path $temp 'outpost.exe')

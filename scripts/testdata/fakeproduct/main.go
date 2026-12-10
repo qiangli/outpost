@@ -37,6 +37,11 @@ func main() {
 	args := os.Args[1:]
 	if strings.HasPrefix(strings.ToLower(filepath.Base(self)), "bashy") {
 		record("calls", "bashy "+strings.Join(args, " "))
+		// Like the real bashy, progress goes to stderr; BASHY_STDERR makes the
+		// stand-in emit it on success and failure alike.
+		if line := os.Getenv("BASHY_STDERR"); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
 		if os.Getenv("BASHY_RESULT") != "" || len(args) != 4 {
 			os.Exit(1)
 		}

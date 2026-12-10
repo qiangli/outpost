@@ -1,6 +1,8 @@
 # Verify install.ps1 on Windows without downloads: a fresh install, the in-place
-# upgrade of this user's running outpost, a failed install, and the report of
-# another user's outpost. The stand-in bashy.exe/outpost.exe are built from
+# upgrade of this user's running outpost, a failed install, bashy writing
+# progress to stderr while the caller redirects (*>&1, the Invoke-Install
+# form below) on both exit 0 and exit 1, and the report of another user's
+# outpost. The stand-in bashy.exe/outpost.exe are built from
 # scripts/testdata/fakeproduct with Go; on a host without Go, pass -Prebuilt DIR
 # holding new.exe, bashy.exe, old.exe and other.exe cross-built elsewhere:
 #   go build -ldflags "-X 'main.version=<line>'" -o new.exe .   (lines below)
@@ -55,6 +57,7 @@ function Reset-Fixture {
     Remove-Item -LiteralPath (Join-Path $fixture 'started') -Force -ErrorAction SilentlyContinue
     $global:extraProcesses = @()
     $env:BASHY_RESULT = $null
+    $env:BASHY_STDERR = $null
 }
 # This user's older outpost, optionally running as SUBCOMMAND.
 function New-OldOutpost([string]$Subcommand) {
@@ -124,8 +127,33 @@ try {
     if (Invoke-Install @()) { Fail 'expected a failed product install to fail the installer' }
     $env:BASHY_RESULT = $null
     Expect-Out 'The previous outpost a32ccba is back in place.'
+    Expect-Out 'Fix: resolve the cause in the bashy output above, then re-run: & ([scriptblock]::Create((irm https://dhnt.io/install.ps1)))'
     if ((& $exe version) -ne $oldLine) { Fail 'the old outpost was not put back' }
     if (@(Get-FixtureProcess).Count -ne 1) { Fail 'the old outpost was not restarted' }
+
+    # Regression (Sprint 832, story 701cb4d33b2d): bashy writes progress to
+    # stderr and exits 0. Invoke-Install redirects *>&1 exactly as the
+    # reported one-liner and agent tool runners do; under Windows PowerShell
+    # 5.1 with ErrorActionPreference 'Stop' that stderr used to become a
+    # terminating NativeCommandError mid-install. It must succeed.
+    Reset-Fixture
+    $env:BASHY_STDERR = 'bashy: refreshing the source checkout ... (63b3096199fe -> 92fb232fbf65)'
+    if (-not (Invoke-Install @())) { Fail 'stderr from a successful bashy self install aborted the installer under *>&1' }
+    Expect-Out 'bashy: refreshing the source checkout ... (63b3096199fe -> 92fb232fbf65)'
+    Expect-Out 'Installed outpost v2.0.0.'
+    if ((& $exe version) -ne $newLine) { Fail 'the installed outpost is not the new one after a stderr-writing install' }
+
+    # The same stderr with exit 1 must still fail (success is judged by the
+    # exit code, not by stderr), and the failure must name its fix.
+    Reset-Fixture
+    $env:BASHY_STDERR = 'bashy: refreshing the source checkout ... (63b3096199fe -> 92fb232fbf65)'
+    $env:BASHY_RESULT = '1'
+    if (Invoke-Install @()) { Fail 'expected a stderr-writing bashy self install exiting 1 to fail the installer' }
+    $env:BASHY_RESULT = $null
+    $env:BASHY_STDERR = $null
+    Expect-Out 'bashy: refreshing the source checkout ... (63b3096199fe -> 92fb232fbf65)'
+    Expect-Out 'bashy self install failed (1).'
+    Expect-Out 'Fix: resolve the cause in the bashy output above, then re-run: & ([scriptblock]::Create((irm https://dhnt.io/install.ps1)))'
 
     # Another user's running outpost is named (user, version, port) with the one
     # command that removes it, and is left alone: this user's install succeeds.
