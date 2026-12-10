@@ -127,7 +127,7 @@ try {
     if (Invoke-Install @()) { Fail 'expected a failed product install to fail the installer' }
     $env:BASHY_RESULT = $null
     Expect-Out 'The previous outpost a32ccba is back in place.'
-    Expect-Out 'Fix: resolve the cause in the bashy output above, then re-run: & ([scriptblock]::Create((irm https://dhnt.io/install.ps1)))'
+    Expect-Out 'Fix: resolve the cause shown in the bashy output, then re-run: & ([scriptblock]::Create((irm https://dhnt.io/install.ps1)))'
     if ((& $exe version) -ne $oldLine) { Fail 'the old outpost was not put back' }
     if (@(Get-FixtureProcess).Count -ne 1) { Fail 'the old outpost was not restarted' }
 
@@ -153,7 +153,8 @@ try {
     $env:BASHY_STDERR = $null
     Expect-Out 'bashy: refreshing the source checkout ... (63b3096199fe -> 92fb232fbf65)'
     Expect-Out 'bashy self install failed (1).'
-    Expect-Out 'Fix: resolve the cause in the bashy output above, then re-run: & ([scriptblock]::Create((irm https://dhnt.io/install.ps1)))'
+    Expect-Out 'bashy output:'
+    Expect-Out 'Fix: resolve the cause shown in the bashy output, then re-run: & ([scriptblock]::Create((irm https://dhnt.io/install.ps1)))'
 
     # Another user's running outpost is named (user, version, port) with the one
     # command that removes it, and is left alone: this user's install succeeds.
