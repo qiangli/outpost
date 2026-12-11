@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -39,7 +40,7 @@ func siteMCPProxy(pages *httputil.ReverseProxy, port int) *httputil.ReverseProxy
 	return &httputil.ReverseProxy{
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			http.Error(w, "site mcp engine unavailable", http.StatusBadGateway)
+			writeSiteMCPUnavailable(w)
 		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pages.Rewrite(pr)
@@ -90,4 +91,21 @@ func serveSiteMCPMetadata(c *gin.Context, name string) {
 func challengeSiteMCP(c *gin.Context, name string) {
 	c.Header("WWW-Authenticate", `Bearer resource_metadata="`+siteOrigin(c.Request, name)+siteMCPMetadataPath+`"`)
 	c.AbortWithStatus(http.StatusUnauthorized)
+}
+
+// siteMCPUnavailableMessage names the cause and the fix of a site MCP call
+// whose engine on this host does not answer.
+const siteMCPUnavailableMessage = "site mcp engine unavailable: the app's MCP engine on its owner's host is not answering (the host may be going offline, or the app is stopped). " +
+	"Fix: retry later; on the owner's host, `outpost status` shows the app and `outpost services` the engine's state."
+
+// writeSiteMCPUnavailable answers an MCP client in its own protocol: a
+// JSON-RPC error, not plain text, still with 502 Bad Gateway.
+func writeSiteMCPUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadGateway)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      nil,
+		"error":   map[string]any{"code": -32000, "message": siteMCPUnavailableMessage},
+	})
 }

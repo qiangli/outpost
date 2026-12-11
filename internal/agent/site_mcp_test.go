@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +195,30 @@ func TestSiteMCPMetadataAndChallenge(t *testing.T) {
 	reg.mu.RUnlock()
 	if still {
 		t.Fatal("re-registering without mcp_port must drop the MCP proxy")
+	}
+}
+
+func TestSiteMCPEngineDownAnswersJSONRPC(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close() // nothing answers on this port: the engine is down
+	pages := &httputil.ReverseProxy{Rewrite: func(*httputil.ProxyRequest) {}}
+	proxy := siteMCPProxy(pages, port)
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
+	var reply struct {
+		JSONRPC string `json:"jsonrpc"`
+		Error   struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if rec.Code != http.StatusBadGateway || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") ||
+		json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply.JSONRPC != "2.0" ||
+		!strings.Contains(reply.Error.Message, "Fix:") {
+		t.Fatalf("engine down = %d %q %q, want 502 JSON-RPC error naming the fix", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 }
