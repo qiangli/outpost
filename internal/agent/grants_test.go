@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -177,6 +179,20 @@ func TestRequireLoginGateUsesHostGrant(t *testing.T) {
 		}
 		if got := do(t, front, "guarded", "", true); got != http.StatusForbidden {
 			t.Fatalf("anonymous = %d, want 403", got)
+		}
+		// The refusal names the cause and the fix, never an empty body.
+		req, _ := http.NewRequest("GET", front.URL+"/app/guarded/x", nil)
+		req.Header.Set("X-Forwarded-Prefix", "/matrix/h/h/app/guarded")
+		req.Header.Set("X-Periscope-User", "m@x")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), `not admitted to app "guarded"`) ||
+			!strings.Contains(string(body), "Fix:") || !strings.Contains(string(body), "bashy member accept") {
+			t.Fatalf("refusal = %d %q, want 403 naming the cause and the fix", resp.StatusCode, body)
 		}
 	})
 

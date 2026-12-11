@@ -1234,7 +1234,8 @@ func (r *AppRegistry) ProxyTo(c *gin.Context, name, rest string) {
 				challengeSiteMCP(c, name)
 				return
 			}
-			c.AbortWithStatus(http.StatusForbidden)
+			c.Abort()
+			c.String(http.StatusForbidden, appNotAdmittedMessage(name))
 			return
 		}
 		// Rule 2: lan_only_paths. Kiosk-style endpoints must never
@@ -1523,4 +1524,13 @@ func egressIPForbidden(ip net.IP) bool {
 		return !egressAllowLoopbackForTest
 	}
 	return ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+}
+
+// appNotAdmittedMessage is the body of a require_login refusal: the caller
+// signed in but no host grant admits them to the app. It names the cause and
+// the fix, which runs on the caller's side (see the pending invitation and
+// accept it) once the host owner has invited them.
+func appNotAdmittedMessage(app string) string {
+	return fmt.Sprintf("forbidden: your account is not admitted to app %q on this host (no group or member grant of its owner includes you).\n"+
+		"Fix: ask the host owner to invite you, then run `bashy member invitations` and `bashy member accept` to join; retry after accepting.\n", app)
 }
