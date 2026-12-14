@@ -1083,6 +1083,7 @@ func startCmd() *cobra.Command {
 				waiter := &requestwait.Waiter{
 					HubURL: fc.Cloudbox.PortalURL, Token: fc.Cloudbox.Token,
 					Workdir:           wd,
+					AliveFile:         filepath.Join(filepath.Dir(cfgPath), "requestwait.alive"),
 					SatelliteAttached: func() bool { return len(fc.Attachments) > 0 },
 					Logf:              func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) },
 				}

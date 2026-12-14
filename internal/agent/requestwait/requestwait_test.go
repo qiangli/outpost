@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -352,5 +354,40 @@ func TestRequestWaitCancelStopsCleanly(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("did not stop on cancel (goroutine leak)")
+	}
+}
+
+// Sprint 863 N4: the alive file is fresh while the hub answers and gone once
+// the waiter stops, so the minute jobs resume on their own.
+func TestRequestWaitAliveFileTracksHealth(t *testing.T) {
+	alive := filepath.Join(t.TempDir(), "requestwait.alive")
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1) >= 3 {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = rw.Write([]byte(`{"pending":false,"cursor":"c1"}`))
+	}))
+	defer srv.Close()
+	seen := false
+	w := &Waiter{HubURL: srv.URL, Token: "tok", AliveFile: alive,
+		Sleep:  func(ctx context.Context, d time.Duration) bool { return ctx.Err() == nil },
+		Drain:  func(context.Context) error { return nil },
+		Runner: func(context.Context, string, ...string) error { return nil },
+		Logf: func(string, ...any) {
+			if _, err := os.Stat(alive); err == nil {
+				seen = true
+			}
+		}}
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !seen {
+		t.Fatal("alive file was not present while the hub answered")
+	}
+	if _, err := os.Stat(alive); !os.IsNotExist(err) {
+		t.Fatalf("alive file left behind after the waiter stopped: %v", err)
 	}
 }

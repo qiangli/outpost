@@ -36,6 +36,10 @@ type Waiter struct {
 	Runner RunnerFunc
 	// SatelliteAttached reports whether a satellite attachment is active.
 	SatelliteAttached func() bool
+	// AliveFile, when set, is touched after every healthy hub answer and
+	// removed while paused or stopped. Scheduled minute jobs skip their idle
+	// render while it is fresh (Sprint 863 N4); a stale file brings them back.
+	AliveFile string
 
 	HTTPClient *http.Client
 	Logf       func(format string, args ...any)
@@ -154,12 +158,14 @@ func (w *Waiter) Run(ctx context.Context) error {
 		return d + j
 	}
 
+	defer w.clearAlive()
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
 		// Pause while satellite attached.
 		for w.SatelliteAttached != nil && w.SatelliteAttached() {
+			w.clearAlive()
 			if !w.sleep(ctx, w.CheckInterval) {
 				return nil
 			}
@@ -196,6 +202,7 @@ func (w *Waiter) Run(ctx context.Context) error {
 		}
 		switch status {
 		case http.StatusOK:
+			w.touchAlive()
 			timeoutStreak = 0
 			resetBackoff()
 			if resp.Cursor != "" {
@@ -349,4 +356,20 @@ func (w *Waiter) doWait(ctx context.Context, cursor string, timeoutSec int) (int
 		return resp.StatusCode, retryAfter, nil, fmt.Errorf("decode wait response: %w", err)
 	}
 	return resp.StatusCode, retryAfter, &out, nil
+}
+
+func (w *Waiter) touchAlive() {
+	if w.AliveFile == "" {
+		return
+	}
+	now := time.Now()
+	if err := os.Chtimes(w.AliveFile, now, now); err != nil {
+		_ = os.WriteFile(w.AliveFile, []byte("request waiter healthy\n"), 0o600)
+	}
+}
+
+func (w *Waiter) clearAlive() {
+	if w.AliveFile != "" {
+		_ = os.Remove(w.AliveFile)
+	}
 }
