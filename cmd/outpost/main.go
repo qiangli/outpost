@@ -1076,10 +1076,13 @@ func startCmd() *cobra.Command {
 			g, gctx := errgroup.WithContext(ctx)
 			g.Go(func() error { return runTokenRenewal(gctx, cfgPath, restartFn) })
 			if fc.Cloudbox != nil && fc.Cloudbox.PortalURL != "" && fc.Cloudbox.Token != "" {
-				wd, _ := os.Getwd()
+				// Requests run from the person's home, as from a terminal; the
+				// gateway record store stays weave's default so a request seen
+				// by both this waiter and weave conduct runs once.
+				wd, _ := os.UserHomeDir()
 				waiter := &requestwait.Waiter{
 					HubURL: fc.Cloudbox.PortalURL, Token: fc.Cloudbox.Token,
-					StateDir: filepath.Dir(cfgPath), Workdir: wd,
+					Workdir:           wd,
 					SatelliteAttached: func() bool { return len(fc.Attachments) > 0 },
 					Logf:              func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) },
 				}
