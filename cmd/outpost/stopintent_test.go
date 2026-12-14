@@ -106,3 +106,18 @@ func TestSupervisordProgramsWiresShouldRun(t *testing.T) {
 		t.Fatal("bashy monitor must stay ungated (stop parks the daemon, not the monitor)")
 	}
 }
+
+// The monitor's units are its children: a stop of the monitor (an upgrade
+// re-exec, init ending) must end them too, or on Windows they run on as
+// orphans holding source-checkout files (todo 80eb1f4c). The daemon is not
+// tied: its matrix-shell jobs may be detached on purpose.
+func TestSupervisordProgramsTieMonitorTree(t *testing.T) {
+	isolateMarkers(t)
+	programs := supervisordPrograms("/opt/outpost", "/opt/bashy", "", "")
+	if !programs[1].KillTree {
+		t.Fatal("bashy monitor program does not own its process tree")
+	}
+	if programs[0].KillTree {
+		t.Fatal("daemon program owns its tree; detached shell jobs would die on a daemon restart")
+	}
+}

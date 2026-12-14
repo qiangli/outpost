@@ -66,6 +66,17 @@ type Program struct {
 	// OnUnexpectedExit observes an exit while this program is still wanted.
 	OnUnexpectedExit func()
 
+	// KillTree makes the child's descendants share its lifetime. Windows
+	// never kills a process's children when the process ends, so a stop
+	// (or the supervisor itself ending, e.g. its scheduled task ended)
+	// orphans every descendant, and the next launch runs beside them. With
+	// KillTree the child runs in a job object the supervisor owns: a stop
+	// terminates the whole job, and the job's last handle closing (the
+	// child's exit, or the supervisor's) kills what is left. A descendant
+	// started with CREATE_BREAKAWAY_FROM_JOB still leaves on purpose.
+	// On other platforms a stop signals the child alone, as before.
+	KillTree bool
+
 	// StartSecs: a child that stays up at least this long is a healthy
 	// start and resets the restart backoff. Zero = DefaultStartSecs.
 	StartSecs time.Duration

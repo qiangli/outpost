@@ -114,7 +114,13 @@ func (m *Manager) superviseOne(ctx context.Context, p *Program) error {
 		// platform stop signal), then force-kills after WaitDelay if the
 		// child is still alive. Owned output pipes keep redaction draining
 		// separately, so a descendant cannot extend the child wait.
-		cmd.Cancel = func() error { return stopSignal(cmd.Process) }
+		var tree treeRef
+		cmd.Cancel = func() error {
+			if t := tree.get(); t != nil {
+				return t.stop()
+			}
+			return stopSignal(cmd.Process)
+		}
 		cmd.WaitDelay = m.grace
 
 		var logf *boundedLog
@@ -174,11 +180,21 @@ func (m *Manager) superviseOne(ctx context.Context, p *Program) error {
 		for _, sink := range sinks {
 			_ = sink.write.Close()
 		}
+		if p.KillTree {
+			t, err := newProcTree(cmd.Process)
+			if err != nil {
+				slog.Warn("supervisor: descendants not tied to the child; a stop ends the child only", "program", p.Name, "err", err)
+			}
+			tree.set(t)
+		}
 		m.setRunning(p.Name, cmd.Process.Pid)
 		slog.Info("supervisor: started", "program", p.Name, "pid", cmd.Process.Pid)
 
 		waitErr := waitForChild(cmd, p, stopChild)
 		stopChild()
+		if t := tree.get(); t != nil {
+			t.close()
+		}
 		closeSinks()
 		ranFor := time.Since(startedAt)
 		m.setExited(p.Name, waitErr)

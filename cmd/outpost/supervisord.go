@@ -219,6 +219,11 @@ func supervisordPrograms(self, bashy, daemonLogPath, bashyLogPath string) []*sup
 			Args:    []string{"supervisord"},
 			Env:     appEnv,
 			LogPath: bashyLogPath,
+			// The monitor's units are its children. On Windows a stop,
+			// an upgrade re-exec or the task ending would otherwise orphan
+			// them, still holding files (adapter scripts in the source
+			// checkout) and running beside the next monitor.
+			KillTree: true,
 		},
 	}
 }
