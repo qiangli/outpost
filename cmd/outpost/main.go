@@ -55,6 +55,7 @@ import (
 	"github.com/qiangli/outpost/internal/agent/postinstall"
 	"github.com/qiangli/outpost/internal/agent/recipebuilder"
 	"github.com/qiangli/outpost/internal/agent/repair"
+	"github.com/qiangli/outpost/internal/agent/requestwait"
 	"github.com/qiangli/outpost/internal/agent/runtime"
 	"github.com/qiangli/outpost/internal/agent/selfcheck"
 	"github.com/qiangli/outpost/internal/agent/shard"
@@ -1074,6 +1075,16 @@ func startCmd() *cobra.Command {
 
 			g, gctx := errgroup.WithContext(ctx)
 			g.Go(func() error { return runTokenRenewal(gctx, cfgPath, restartFn) })
+			if fc.Cloudbox != nil && fc.Cloudbox.PortalURL != "" && fc.Cloudbox.Token != "" {
+				wd, _ := os.Getwd()
+				waiter := &requestwait.Waiter{
+					HubURL: fc.Cloudbox.PortalURL, Token: fc.Cloudbox.Token,
+					StateDir: filepath.Dir(cfgPath), Workdir: wd,
+					SatelliteAttached: func() bool { return len(fc.Attachments) > 0 },
+					Logf:              func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) },
+				}
+				g.Go(func() error { return waiter.Run(gctx) })
+			}
 			// The cloud-side require_login gate judges the caller against
 			// the host-grant copy the legacy pairing and each attachment
 			// serve; until one arrives it admits the paired owner only.

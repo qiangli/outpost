@@ -1,0 +1,356 @@
+package requestwait
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/weave"
+)
+
+func noSleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+func recordSleep(sleeps *[]time.Duration, mu *sync.Mutex) func(context.Context, time.Duration) bool {
+	return func(ctx context.Context, d time.Duration) bool {
+		mu.Lock()
+		*sleeps = append(*sleeps, d)
+		mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		default:
+			return true
+		}
+	}
+}
+
+func baseWaiter(url string) *Waiter {
+	return &Waiter{
+		HubURL: url, Token: "tok",
+		Drain:  func(ctx context.Context) error { return nil },
+		Runner: func(ctx context.Context, name string, args ...string) error { return nil },
+		Sleep:  noSleep, Jitter: func(d time.Duration) time.Duration { return 0 },
+		PollInterval: time.Millisecond, CheckInterval: time.Millisecond,
+		BackoffBase: time.Millisecond, BackoffCap: 10 * time.Millisecond,
+	}
+}
+
+// pending=false loops without fetch (no drain/runner).
+func TestRequestWaitPendingFalseLoopsWithoutFetch(t *testing.T) {
+	var reqs atomic.Int32
+	var drains, runs atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqs.Add(1)
+		if r.URL.Path != "/api/v1/outpost/requests/wait" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("auth %q", r.Header.Get("Authorization"))
+		}
+		fmt.Fprintf(w, `{"pending":false,"cursor":"c%d"}`, n)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	wtr.Drain = func(ctx context.Context) error { drains.Add(1); return nil }
+	wtr.Runner = func(ctx context.Context, name string, args ...string) error { runs.Add(1); return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancel after some loops via sleep hook counting.
+	count := 0
+	wtr.Sleep = func(c context.Context, d time.Duration) bool { return true }
+	_ = count
+	go func() {
+		for reqs.Load() < 5 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	// Run needs ctx cancel to break the tight pending=false loop; the loop has no sleep on long-poll success, so cancel check at top works.
+	done := make(chan struct{})
+	go func() { _ = wtr.Run(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not stop on cancel")
+	}
+	if drains.Load() != 0 || runs.Load() != 0 {
+		t.Fatalf("drain=%d run=%d want 0", drains.Load(), runs.Load())
+	}
+	if reqs.Load() < 5 {
+		t.Fatalf("reqs %d want >=5", reqs.Load())
+	}
+}
+
+func TestRequestWaitGatewayPendingCallsDrainOnce(t *testing.T) {
+	var reqs, drains atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reqs.Add(1) == 1 {
+			fmt.Fprint(w, `{"pending":true,"kinds":["gateway"],"cursor":"c1"}`)
+		} else {
+			fmt.Fprint(w, `{"pending":false,"cursor":"c2"}`)
+		}
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	wtr.Drain = func(ctx context.Context) error { drains.Add(1); cancel(); return nil }
+	if err := wtr.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if drains.Load() != 1 {
+		t.Fatalf("drains %d want 1", drains.Load())
+	}
+}
+
+func TestRequestWaitChatAndTodayCallRunners(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"pending":true,"kinds":["chat","today"],"cursor":"c1"}`)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	wtr.Runner = func(ctx context.Context, name string, args ...string) error {
+		mu.Lock()
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if len(calls) == 2 {
+			cancel()
+		}
+		mu.Unlock()
+		return nil
+	}
+	_ = wtr.Run(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"bashy inbox --json", "bashy today push"}
+	if len(calls) != 2 || calls[0] != want[0] || calls[1] != want[1] {
+		t.Fatalf("calls %v want %v", calls, want)
+	}
+}
+
+func TestRequestWaitCursorCarriedForward(t *testing.T) {
+	var mu sync.Mutex
+	var afters []string
+	var reqs atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		afters = append(afters, r.URL.Query().Get("after"))
+		mu.Unlock()
+		n := reqs.Add(1)
+		fmt.Fprintf(w, `{"pending":false,"cursor":"cur%d"}`, n)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for reqs.Load() < 3 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	_ = wtr.Run(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(afters) < 3 || afters[0] != "" || afters[1] != "cur1" || afters[2] != "cur2" {
+		t.Fatalf("afters %v want [ cur1 cur2 ...]", afters)
+	}
+}
+
+func TestRequestWait404StopsWaiter(t *testing.T) {
+	var reqs atomic.Int32
+	var logs []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.Add(1)
+		w.WriteHeader(404)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	wtr.Logf = func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() }
+	if err := wtr.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if reqs.Load() != 1 {
+		t.Fatalf("reqs %d want 1 (stopped)", reqs.Load())
+	}
+	if len(logs) != 1 {
+		t.Fatalf("logs %v want 1", logs)
+	}
+}
+
+func TestRequestWaitDrainHubLacksStops(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"pending":true,"kinds":["gateway"],"cursor":"c1"}`)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	wtr.Drain = func(ctx context.Context) error { return weave.ErrHubLacksRequestWait }
+	if err := wtr.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRequestWait429HonoursRetryAfter(t *testing.T) {
+	var reqs atomic.Int32
+	var mu sync.Mutex
+	var sleeps []time.Duration
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.Add(1)
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(429)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	wtr.Sleep = func(c context.Context, d time.Duration) bool {
+		mu.Lock()
+		sleeps = append(sleeps, d)
+		mu.Unlock()
+		cancel()
+		return false
+	}
+	_ = wtr.Run(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sleeps) != 1 || sleeps[0] != 7*time.Second {
+		t.Fatalf("sleeps %v want [7s]", sleeps)
+	}
+}
+
+func TestRequestWait401BacksOffWithoutTightLoop(t *testing.T) {
+	var reqs atomic.Int32
+	var mu sync.Mutex
+	var sleeps []time.Duration
+	var logs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.Add(1)
+		w.WriteHeader(401)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	wtr.BackoffCap = 42 * time.Second
+	wtr.Logf = func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() }
+	ctx, cancel := context.WithCancel(context.Background())
+	wtr.Sleep = func(c context.Context, d time.Duration) bool {
+		mu.Lock()
+		sleeps = append(sleeps, d)
+		n := len(sleeps)
+		mu.Unlock()
+		if n >= 2 {
+			cancel()
+			return false
+		}
+		return true
+	}
+	_ = wtr.Run(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	if reqs.Load() > 3 {
+		t.Fatalf("reqs %d tight loop", reqs.Load())
+	}
+	for _, s := range sleeps {
+		if s != 42*time.Second {
+			t.Fatalf("sleep %v want cap 42s", s)
+		}
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "bashy outpost check") {
+		t.Fatalf("logs %v want one with fix", logs)
+	}
+}
+
+func TestRequestWaitSatellitePausesAndDetachResumes(t *testing.T) {
+	var reqs atomic.Int32
+	var attached atomic.Bool
+	attached.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.Add(1)
+		fmt.Fprint(w, `{"pending":false,"cursor":"c1"}`)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	wtr.SatelliteAttached = func() bool { return attached.Load() }
+	wtr.Sleep = func(c context.Context, d time.Duration) bool {
+		// Fast-forward: after some checks, detach.
+		if attached.Load() {
+			attached.Store(false)
+		}
+		select {
+		case <-c.Done():
+			return false
+		default:
+			return true
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = wtr.Run(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for reqs.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if reqs.Load() == 0 {
+		t.Fatal("did not resume after detach")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not stop")
+	}
+}
+
+func TestRequestWaitSatelliteAttachedMakesNoRequests(t *testing.T) {
+	var reqs atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqs.Add(1)
+		fmt.Fprint(w, `{"pending":false,"cursor":"c1"}`)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	wtr.SatelliteAttached = func() bool { return true }
+	ctx, cancel := context.WithCancel(context.Background())
+	wtr.Sleep = func(c context.Context, d time.Duration) bool {
+		// cancel on second pause check
+		cancel()
+		return false
+	}
+	_ = wtr.Run(ctx)
+	if reqs.Load() != 0 {
+		t.Fatalf("reqs %d want 0 while attached", reqs.Load())
+	}
+}
+
+func TestRequestWaitCancelStopsCleanly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"pending":false,"cursor":"c1"}`)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- wtr.Run(ctx) }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("err %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not stop on cancel (goroutine leak)")
+	}
+}

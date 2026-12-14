@@ -290,7 +290,7 @@ require (
 	github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be // indirect
 	github.com/qiangli/yamux v0.2.1-0.20261121101804-2fc3d8a5d2f2 // indirect
 	github.com/qiangli/yoke/pkg/core v0.0.0-20261214070943-c74e50dcc7ce // indirect
-	github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261214070943-c74e50dcc7ce // indirect
+	github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261214113538-dc8e2bfc1a95 // indirect
 	github.com/qiangli/yoke/pkg/provider v0.0.0-20261214070943-c74e50dcc7ce // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.60.0 // indirect
@@ -409,7 +409,7 @@ replace github.com/ollama/ollama => github.com/qiangli/ollama v0.0.0-20261010173
 
 replace go.podman.io/podman/v6 => github.com/qiangli/podman/v6 v6.0.0-20261009064533-4a9784029284
 
-replace github.com/qiangli/yoke/pkg/llmgw => github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261214070943-c74e50dcc7ce
+replace github.com/qiangli/yoke/pkg/llmgw => github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261214113538-dc8e2bfc1a95
 
 replace github.com/qiangli/yoke/pkg/oci => github.com/qiangli/yoke/pkg/oci v0.0.0-20261214070943-c74e50dcc7ce
 
