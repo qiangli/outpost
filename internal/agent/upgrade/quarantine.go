@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/feedback"
 )
 
 // Quarantine records release_ids that were auto-reverted on this host, so the
@@ -27,6 +29,9 @@ type QuarantineEntry struct {
 	Commit     string    `json:"commit,omitempty"`
 	RevertedAt time.Time `json:"reverted_at"`
 	Reason     string    `json:"reason,omitempty"`
+	// Class is the stable failure class (e.g. "confirm-timeout",
+	// "crash-loop") used for the self-heal feedback signature.
+	Class string `json:"class,omitempty"`
 }
 
 type quarantineFile struct {
@@ -118,8 +123,21 @@ func (q *Quarantine) Add(e QuarantineEntry) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	qf, _ := q.load()
+	_, seen := qf.Releases[e.ReleaseID]
 	qf.Releases[e.ReleaseID] = e
-	return q.save(qf)
+	if err := q.save(qf); err != nil {
+		return err
+	}
+	if !seen {
+		// Once per release: a self-heal that recurs is a defect. The
+		// signature carries only the event + failure class, no ids/paths.
+		class := e.Class
+		if class == "" {
+			class = "unknown"
+		}
+		feedback.Capture(nil, "outpost upgrade auto-revert "+class, nil, 1, "self-heal", "release auto-reverted and quarantined")
+	}
+	return nil
 }
 
 // List returns all quarantined entries (unordered).

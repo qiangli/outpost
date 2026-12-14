@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,5 +64,41 @@ func TestQuarantineNilSafe(t *testing.T) {
 	var q *Quarantine
 	if q.Has("x") {
 		t.Fatal("nil quarantine Has must be false")
+	}
+}
+
+func TestQuarantineAddCapturesSelfHealOnce(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	q := NewQuarantine(filepath.Join(t.TempDir(), "q.json"))
+	count := func() (n int, total int) {
+		files, _ := filepath.Glob(filepath.Join(home, "feedback", "outbox", "*.json"))
+		for _, f := range files {
+			b, _ := os.ReadFile(f)
+			var r struct {
+				Count int    `json:"count"`
+				Class string `json:"class"`
+			}
+			if err := json.Unmarshal(b, &r); err != nil || r.Class != "self-heal" {
+				t.Fatalf("bad record %s: %v", f, err)
+			}
+			total += r.Count
+		}
+		return len(files), total
+	}
+	e := QuarantineEntry{ReleaseID: "rel-1", Class: "confirm-timeout"}
+	_ = q.Add(e)
+	if n, c := count(); n != 1 || c != 1 {
+		t.Fatalf("first add: files=%d count=%d", n, c)
+	}
+	_ = q.Add(e) // re-read / re-add of the same release files nothing
+	if n, c := count(); n != 1 || c != 1 {
+		t.Fatalf("re-add: files=%d count=%d", n, c)
+	}
+	e.ReleaseID = "rel-2" // distinct release, same signature => recurrence
+	_ = q.Add(e)
+	if n, c := count(); n != 1 || c != 2 {
+		t.Fatalf("second release: files=%d count=%d", n, c)
 	}
 }

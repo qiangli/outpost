@@ -126,7 +126,12 @@ func newWatchdogHook(confirmPath string, ledger *upgrade.Ledger, quarantine *upg
 		// Reverted: quarantine the bad release (stops the puller re-pulling
 		// it) and clear the marker. The supervisor now launches the
 		// reverted (previous) binary.
+		failClass := "confirm-timeout"
+		if crashLoop {
+			failClass = "crash-loop"
+		}
 		_ = quarantine.Add(upgrade.QuarantineEntry{
+			Class:     failClass,
 			ReleaseID: pc.ReleaseID,
 			Commit:    pc.ToSHA,
 			Reason:    reason,
