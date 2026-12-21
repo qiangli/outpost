@@ -15,6 +15,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+# This script's own text and arguments, for continuing outside outpost's process tree.
+$selfScript = $MyInvocation.MyCommand.ScriptBlock
+$selfParams = $PSBoundParameters
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 if ($User -and $System) { throw '-User and -System are mutually exclusive' }
 if ($Service -and $NoService) { throw '-Service and -NoService are mutually exclusive' }
@@ -44,6 +47,228 @@ if (-not $Version -or $Version -eq 'latest') {
 if ($Version -notmatch '^[A-Za-z0-9._-]+$') { throw 'invalid release tag' }
 $asset = "bashy-windows-$arch.zip"
 $base = "https://github.com/$repo/releases/download/$Version"
+# ---- outposts already on this computer ----
+$installDir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+$exe = Join-Path $installDir 'outpost.exe'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$adminPort = if ($env:OUTPOST_ADMIN_ADDR) { ($env:OUTPOST_ADMIN_ADDR -split ':')[-1] } else { '17777' }
+# The release tag (or build commit) an outpost reports. Plain `version` is the one
+# form every release understands.
+function Get-OutpostVersion([string]$Path) {
+    $ErrorActionPreference = 'Continue'
+    $line = ''
+    try { $line = [string](& $Path version 2>$null | Select-Object -First 1) } catch { }
+    if ($line -match '^(?:outpost(?: version)? )?(v[0-9][0-9A-Za-z.+-]*|[0-9a-f]{7,40})(?:[- (].*)?$') { $Matches[1] } else { 'unknown' }
+}
+function Get-Quoted([string]$Text) { "'" + $Text.Replace("'", "''") + "'" }
+# Every outpost process, and the bashy monitor an outpost supervisor starts, with its
+# owner. Windows shows a user without elevation neither the path nor (often) the
+# owner of another user's process.
+function Get-OutpostProcess {
+    @(Get-CimInstance Win32_Process -Filter "Name='outpost.exe' OR Name='bashy.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+        $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue
+        [pscustomobject]@{
+            Id = [int]$_.ProcessId; Name = [string]$_.Name; Path = [string]$_.ExecutablePath; CommandLine = [string]$_.CommandLine
+            User = if ($owner -and $owner.User) { if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { [string]$owner.User } } else { '' }
+        }
+    })
+}
+# This user's processes run from the install directory.
+function Get-MyOutpost {
+    @(Get-OutpostProcess | Where-Object {
+        $_.User -eq $me -and $_.Path -and (Split-Path $_.Path -Parent) -eq $installDir -and
+        ($_.Name -eq 'outpost.exe' -or $_.CommandLine -match '\ssupervisord(\s|$)')
+    })
+}
+function Wait-Until([int]$Seconds, [scriptblock]$Condition) {
+    for ($i = 0; $i -lt $Seconds; $i++) { if (& $Condition) { return $true }; Start-Sleep -Seconds 1 }
+    [bool](& $Condition)
+}
+function Stop-MyOutpost {
+    $ErrorActionPreference = 'Continue'
+    # The supervisor's whole tree first (daemon, monitor, services), then any leftover.
+    foreach ($p in @(Get-MyOutpost | Sort-Object { $_.CommandLine -notmatch '\ssupervisord(\s|$)' })) {
+        & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null
+    }
+    $null = Wait-Until 10 { @(Get-MyOutpost).Count -eq 0 }
+}
+# The boot or logon task, when it is this user's and launches this outpost.
+function Get-MyOutpostTask {
+    $task = Get-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue
+    if ($task -and @($task.Actions | Where-Object { $_.Execute -eq $exe }).Count -gt 0) { $task }
+}
+function Start-MyOutpost([bool]$Supervised) {
+    $ErrorActionPreference = 'Continue'
+    $isRunning = { @(Get-MyOutpost | Where-Object { $_.Name -eq 'outpost.exe' }).Count -gt 0 }
+    if (Get-MyOutpostTask) {
+        Start-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue
+        if (Wait-Until 30 $isRunning) { return $true }
+    }
+    if (-not (& $isRunning)) {
+        $sub = if ($Supervised) { 'supervisord' } else { 'start' }
+        Start-Process -FilePath $exe -ArgumentList $sub -WindowStyle Hidden
+    }
+    Wait-Until 15 $isRunning
+}
+# The restore and restart after an installer that dies half way (killed with
+# outpost's tree, the window closed, the machine sleeping) belong to a one-shot
+# task, registered before outpost.exe is moved aside: it outlives this process.
+# While this installer is alive (its pid and start time in the lock file) the task
+# does nothing; once it is gone, the task puts the previous outpost.exe back if no
+# new one is in place, starts outpost if it was running, and removes itself.
+$recoveryTag = -join ((New-Object Security.Cryptography.SHA256Managed).ComputeHash([Text.Encoding]::UTF8.GetBytes($installDir.ToLowerInvariant()))[0..3] | ForEach-Object { $_.ToString('x2') })
+$recoveryTask = "outpost-upgrade-recovery-$recoveryTag"
+$recoveryScript = Join-Path $installDir 'outpost-upgrade-recovery.ps1'
+$recoveryLock = Join-Path $installDir 'outpost-upgrade.lock'
+$recoveryLog = Join-Path $installDir 'outpost-upgrade-recovery.log'
+function Register-UpgradeRecovery([string]$Previous, [bool]$WasRunning, [bool]$Supervised) {
+    $self = Get-Process -Id $PID
+    Set-Content -LiteralPath $recoveryLock -Value @($PID, $self.StartTime.ToFileTimeUtc())
+    $values = @(
+        ('$exe = ' + (Get-Quoted $exe)), ('$previous = ' + (Get-Quoted $Previous)), ('$lock = ' + (Get-Quoted $recoveryLock)),
+        ('$log = ' + (Get-Quoted $recoveryLog)), ('$task = ' + (Get-Quoted $recoveryTask)),
+        ('$wasRunning = $' + $WasRunning.ToString().ToLower()), ('$sub = ' + $(if ($Supervised) { "'supervisord'" } else { "'start'" }))
+    ) -join "`n"
+    $body = @'
+$ErrorActionPreference = 'Continue'
+function Note([string]$Text) { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s') + ' ' + $Text) }
+function Test-Up { @(Get-CimInstance Win32_Process -Filter "Name='outpost.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq $exe }).Count -gt 0 }
+if (Test-Path -LiteralPath $lock) {
+$l = @(Get-Content -LiteralPath $lock)
+$p = Get-Process -Id ([int]$l[0]) -ErrorAction SilentlyContinue
+$age = ((Get-Date) - (Get-Item -LiteralPath $lock).LastWriteTime).TotalMinutes
+if ($p -and $p.StartTime.ToFileTimeUtc() -eq [long]$l[1] -and $age -lt 30) { return } # the installer is still at work
+}
+if (-not (Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $previous)) {
+Move-Item -LiteralPath $previous -Destination $exe
+Note "the installer ended half way: put the previous outpost back ($previous)"
+}
+if ($wasRunning -and -not (Test-Up)) {
+$t = Get-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue
+if ($t -and @($t.Actions | Where-Object { $_.Execute -eq $exe }).Count -gt 0) { Start-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue; Note 'started the outpost task' }
+for ($i = 0; $i -lt 20 -and -not (Test-Up); $i++) { Start-Sleep -Seconds 1 }
+if (-not (Test-Up)) { Start-Process -FilePath $exe -ArgumentList $sub -WindowStyle Hidden; Note "started $exe $sub" }
+for ($i = 0; $i -lt 15 -and -not (Test-Up); $i++) { Start-Sleep -Seconds 1 }
+if (-not (Test-Up)) { Note 'outpost did not start; the next try is in a minute'; return }
+}
+Note 'outpost is in place; recovery done'
+Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $lock, $PSCommandPath -Force -ErrorAction SilentlyContinue
+'@
+    [IO.File]::WriteAllText($recoveryScript, $values + "`n" + $body, (New-Object Text.UTF8Encoding $true))
+    $parseErrors = $null
+    $null = [Management.Automation.Language.Parser]::ParseFile($recoveryScript, [ref]$null, [ref]$parseErrors)
+    if ($parseErrors.Count) {
+        Remove-Item -LiteralPath $recoveryLock, $recoveryScript -Force -ErrorAction SilentlyContinue
+        throw "the recovery script did not parse ($($parseErrors[0].Message)), so the running outpost was not touched. Fix: report this installer defect; outpost keeps running as it was."
+    }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $action = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$recoveryScript`""
+    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 2)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+    # S4U runs it with nobody logged on (the case over SSH); a user who may not
+    # register S4U gets a task that runs while they are logged on.
+    $registered = $false
+    foreach ($logon in 'S4U', 'Interactive') {
+        try {
+            $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType $logon -RunLevel Limited
+            $null = Register-ScheduledTask -TaskName $recoveryTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force
+            $registered = $true; break
+        } catch { }
+    }
+    if (-not $registered) {
+        Remove-Item -LiteralPath $recoveryLock, $recoveryScript -Force -ErrorAction SilentlyContinue
+        throw "could not register the recovery task $recoveryTask, so the running outpost was not touched. Fix: run the installer in an elevated PowerShell."
+    }
+}
+function Remove-UpgradeRecovery {
+    Unregister-ScheduledTask -TaskName $recoveryTask -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $recoveryLock, $recoveryScript -Force -ErrorAction SilentlyContinue
+}
+# The outpost task restarts a killed outpost: Task Scheduler's restart-on-failure
+# covers only a start that fails, so the task also gets a trigger every minute.
+# The task never runs twice, and outpost supervisord refuses a second copy.
+# Releases before rc.59 registered the task without it; it is added here.
+function Add-OutpostRestartTrigger {
+    $ErrorActionPreference = 'Continue'
+    $task = Get-MyOutpostTask
+    if (-not $task -or @($task.Triggers | Where-Object { $_.Repetition -and $_.Repetition.Interval }).Count -gt 0) { return }
+    try {
+        $every = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+        $null = Set-ScheduledTask -TaskName 'outpost' -Trigger (@($task.Triggers) + $every) -ErrorAction Stop
+        Write-Host 'The outpost task now restarts a stopped outpost within a minute.'
+    } catch {
+        Write-Host "The outpost task could not be given its restart trigger ($($_.Exception.Message.Trim())). Fix: in an elevated PowerShell, run: & $(Get-Quoted $exe) service install --system"
+    }
+}
+# The installer, when run from inside outpost's own process tree (an outpost SSH
+# session, or an agent's tool call over one), is killed half way by the stop below,
+# which ends outpost's whole tree. It then continues outside that tree.
+function Test-InOutpostTree {
+    $ids = @{}
+    foreach ($p in @(Get-MyOutpost)) { $ids[$p.Id] = $true }
+    if ($ids.Count -eq 0) { return $false }
+    $parent = @{}
+    foreach ($p in @(CimCmdlets\Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) { $parent[[int]$p.ProcessId] = [int]$p.ParentProcessId }
+    $id = $PID
+    for ($i = 0; $i -lt 64; $i++) {
+        if ($ids.ContainsKey($id)) { return $true }
+        if (-not $parent.ContainsKey($id) -or $parent[$id] -eq $id -or $parent[$id] -eq 0) { return $false }
+        $id = $parent[$id]
+    }
+    $false
+}
+function Start-DetachedInstall {
+    $work = Join-Path ([IO.Path]::GetTempPath()) ('outpost-install-' + [IO.Path]::GetRandomFileName())
+    $null = New-Item -ItemType Directory -Path $work
+    $script = Join-Path $work 'install.ps1'; $runner = Join-Path $work 'run.ps1'
+    $log = Join-Path $work 'install.log'; $rcFile = Join-Path $work 'install.rc'
+    $utf8 = New-Object Text.UTF8Encoding $true
+    [IO.File]::WriteAllText($script, $selfScript.ToString(), $utf8)
+    $argMap = [ordered]@{}
+    foreach ($k in $selfParams.Keys) { $argMap[$k] = $selfParams[$k] }
+    $argMap['Version'] = $Version # resolved once: the run outside installs the same release
+    $argText = @(foreach ($k in $argMap.Keys) {
+        $v = $argMap[$k]
+        if ($v -is [Management.Automation.SwitchParameter]) { if ($v.IsPresent) { "-$k" } } else { "-$k " + (Get-Quoted ([string]$v)) }
+    }) -join ' '
+    # A process started through WMI gets the user's stored environment, not this
+    # session's: carry the installer's settings over.
+    $envText = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(BASHY_|OUTPOST_)' -or $_.Name -in 'REPO', 'INSTALL_DIR', 'DHNT_BIN_DIR', 'SERVICE', 'NO_SERVICE' } |
+        ForEach-Object { '$env:' + $_.Name + ' = ' + (Get-Quoted $_.Value) }) -join "`n"
+    $runnerText = @"
+`$ErrorActionPreference = 'Continue'
+$envText
+`$env:OUTPOST_INSTALL_DETACHED = '1'
+`$code = 0
+try { & $(Get-Quoted $script) $argText *>&1 | ForEach-Object { "`$_" } | Out-File -LiteralPath $(Get-Quoted $log) -Append -Encoding utf8 }
+catch { "`$_" | Out-File -LiteralPath $(Get-Quoted $log) -Append -Encoding utf8; `$code = 1 }
+Set-Content -LiteralPath $(Get-Quoted $rcFile) -Value `$code
+"@
+    [IO.File]::WriteAllText($runner, $runnerText, $utf8)
+    $hostExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $r = CimCmdlets\Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$hostExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$runner`"" }
+    if ($r.ReturnValue -ne 0) { throw "could not start the installer outside outpost's process tree (Win32_Process.Create returned $($r.ReturnValue)). Fix: run the installer from a PowerShell that outpost did not start (the console, or a scheduled task)." }
+    Write-Host "This installer was started inside outpost's process tree, and stopping outpost would end it half way. It continues outside that tree (pid $($r.ProcessId)); its log is $log."
+    Write-Host "This session may end when outpost stops. Reconnect, then read the log; $rcFile holds its exit code (0 = done)."
+    $seen = 0
+    $drain = { if (Test-Path -LiteralPath $log) { $lines = @(Get-Content -LiteralPath $log); for (; $seen -lt $lines.Count; $seen++) { Write-Host $lines[$seen] } } }
+    while (-not (Test-Path -LiteralPath $rcFile)) {
+        . $drain
+        if (-not (Get-Process -Id $r.ProcessId -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $rcFile)) {
+            . $drain
+            throw "the installer outside outpost's process tree ended without a result; its log is $log"
+        }
+        Start-Sleep -Seconds 1
+    }
+    . $drain
+    if ([string](Get-Content -LiteralPath $rcFile -Raw).Trim() -ne '0') { throw "the installer outside outpost's process tree failed; its output is above and in $log" }
+}
+if (-not $env:OUTPOST_INSTALL_DETACHED -and (Test-Path -LiteralPath $exe -PathType Leaf) -and (Test-InOutpostTree)) {
+    Start-DetachedInstall
+    return
+}
+
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('bashy-install-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $temp
 try {
@@ -62,69 +287,6 @@ try {
     $expected = ($matches[0] -split '\s+')[0]
     if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'archive sha256 mismatch' }
     Expand-Archive $archive -DestinationPath $temp
-    # ---- outposts already on this computer ----
-    $installDir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
-    $exe = Join-Path $installDir 'outpost.exe'
-    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $adminPort = if ($env:OUTPOST_ADMIN_ADDR) { ($env:OUTPOST_ADMIN_ADDR -split ':')[-1] } else { '17777' }
-    # The release tag (or build commit) an outpost reports. Plain `version` is the one
-    # form every release understands.
-    function Get-OutpostVersion([string]$Path) {
-        $ErrorActionPreference = 'Continue'
-        $line = ''
-        try { $line = [string](& $Path version 2>$null | Select-Object -First 1) } catch { }
-        if ($line -match '^(?:outpost(?: version)? )?(v[0-9][0-9A-Za-z.+-]*|[0-9a-f]{7,40})(?:[- (].*)?$') { $Matches[1] } else { 'unknown' }
-    }
-    function Get-Quoted([string]$Text) { "'" + $Text.Replace("'", "''") + "'" }
-    # Every outpost process, and the bashy monitor an outpost supervisor starts, with its
-    # owner. Windows shows a user without elevation neither the path nor (often) the
-    # owner of another user's process.
-    function Get-OutpostProcess {
-        @(Get-CimInstance Win32_Process -Filter "Name='outpost.exe' OR Name='bashy.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-            $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue
-            [pscustomobject]@{
-                Id = [int]$_.ProcessId; Name = [string]$_.Name; Path = [string]$_.ExecutablePath; CommandLine = [string]$_.CommandLine
-                User = if ($owner -and $owner.User) { if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { [string]$owner.User } } else { '' }
-            }
-        })
-    }
-    # This user's processes run from the install directory.
-    function Get-MyOutpost {
-        @(Get-OutpostProcess | Where-Object {
-            $_.User -eq $me -and $_.Path -and (Split-Path $_.Path -Parent) -eq $installDir -and
-            ($_.Name -eq 'outpost.exe' -or $_.CommandLine -match '\ssupervisord(\s|$)')
-        })
-    }
-    function Wait-Until([int]$Seconds, [scriptblock]$Condition) {
-        for ($i = 0; $i -lt $Seconds; $i++) { if (& $Condition) { return $true }; Start-Sleep -Seconds 1 }
-        [bool](& $Condition)
-    }
-    function Stop-MyOutpost {
-        $ErrorActionPreference = 'Continue'
-        # The supervisor's whole tree first (daemon, monitor, services), then any leftover.
-        foreach ($p in @(Get-MyOutpost | Sort-Object { $_.CommandLine -notmatch '\ssupervisord(\s|$)' })) {
-            & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null
-        }
-        $null = Wait-Until 10 { @(Get-MyOutpost).Count -eq 0 }
-    }
-    # The boot or logon task, when it is this user's and launches this outpost.
-    function Get-MyOutpostTask {
-        $task = Get-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue
-        if ($task -and @($task.Actions | Where-Object { $_.Execute -eq $exe }).Count -gt 0) { $task }
-    }
-    function Start-MyOutpost([bool]$Supervised) {
-        $ErrorActionPreference = 'Continue'
-        $isRunning = { @(Get-MyOutpost | Where-Object { $_.Name -eq 'outpost.exe' }).Count -gt 0 }
-        if (Get-MyOutpostTask) {
-            Start-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue
-            if (Wait-Until 30 $isRunning) { return $true }
-        }
-        if (-not (& $isRunning)) {
-            $sub = if ($Supervised) { 'supervisord' } else { 'start' }
-            Start-Process -FilePath $exe -ArgumentList $sub -WindowStyle Hidden
-        }
-        Wait-Until 15 $isRunning
-    }
     # Another user's outpost: name it, leave it alone, say how to remove it.
     function Show-OtherOutpost {
         $ErrorActionPreference = 'Continue'
@@ -181,6 +343,7 @@ try {
         $previous = "$exe.previous"
         Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $previous) { $previous = "$exe.previous-" + [IO.Path]::GetRandomFileName() }
+        Register-UpgradeRecovery $previous $wasRunning $wasSupervised
         Move-Item -LiteralPath $exe -Destination $previous
         if ($wasRunning) {
             Write-Host 'Stopping the running outpost.'
@@ -227,4 +390,17 @@ try {
     } else { Write-Host "Installed outpost $newVersion." }
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if (($userPath -split ';') -notcontains $Dir) { [Environment]::SetEnvironmentVariable('Path', (($userPath, $Dir | Where-Object { $_ }) -join ';'), 'User') }
-} finally { Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue }
+} finally {
+    Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue
+    if ($previous) {
+        # Done, or failed with outpost back as it was: the recovery task is no longer
+        # needed. Otherwise it stays armed and finishes the job within a minute.
+        $up = @(Get-MyOutpost | Where-Object { $_.Name -eq 'outpost.exe' }).Count -gt 0
+        if ((Test-Path -LiteralPath $exe -PathType Leaf) -and ($up -or -not $wasRunning)) { Remove-UpgradeRecovery }
+        else {
+            Remove-Item -LiteralPath $recoveryLock -Force -ErrorAction SilentlyContinue
+            Write-Host "outpost is not back yet; the recovery task $recoveryTask restores and starts it within a minute (log: $recoveryLog)."
+        }
+    }
+    if (Test-Path -LiteralPath $exe -PathType Leaf) { Add-OutpostRestartTrigger }
+}

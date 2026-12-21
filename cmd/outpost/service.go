@@ -378,6 +378,15 @@ WantedBy=default.target
 `, servicePATH, systemdExecPath(self))
 }
 
+// windowsRestartTrigger fires every minute, so the task restarts an outpost
+// that was killed or crashed. Task Scheduler's restart-on-failure covers only
+// a start that fails: a process that started and then ended, even killed with
+// its tree, is a finished run (rc.59 QA, todo 245c91c0). The trigger does
+// nothing while the task runs (instances: IgnoreNew, the default), and
+// `outpost supervisord` refuses a second copy; `outpost stop` and `disable`
+// park the daemon under a running supervisor, so they are not fought.
+const windowsRestartTrigger = "(New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1))"
+
 // renderWindowsLogonTask is the per-user Task Scheduler registration (no admin):
 // runs `<self> supervisord` at the user's interactive logon.
 //
@@ -389,7 +398,7 @@ WantedBy=default.target
 func renderWindowsLogonTask(self, userID string) string {
 	return fmt.Sprintf(
 		"$ErrorActionPreference = 'Stop'; $a = New-ScheduledTaskAction -Execute '%s' -Argument 'supervisord'; "+
-			"$t = New-ScheduledTaskTrigger -AtLogOn -User '%s'; "+
+			"$t = @((New-ScheduledTaskTrigger -AtLogOn -User '%s'), "+windowsRestartTrigger+"); "+
 			"$p = New-ScheduledTaskPrincipal -UserId '%s' -LogonType Interactive -RunLevel Limited; "+
 			"Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Principal $p -Force",
 		psString(self), psString(userID), psString(userID), windowsTask)
@@ -480,7 +489,7 @@ WantedBy=multi-user.target
 func renderWindowsStartupTask(self, userID string) string {
 	return fmt.Sprintf(
 		"$ErrorActionPreference = 'Stop'; $a = New-ScheduledTaskAction -Execute '%s' -Argument 'supervisord'; "+
-			"$t = New-ScheduledTaskTrigger -AtStartup; "+
+			"$t = @((New-ScheduledTaskTrigger -AtStartup), "+windowsRestartTrigger+"); "+
 			"$p = New-ScheduledTaskPrincipal -UserId '%s' -LogonType S4U -RunLevel Limited; "+
 			"$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "+
 			"-ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1); "+

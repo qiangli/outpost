@@ -45,6 +45,12 @@ func main() {
 		if os.Getenv("BASHY_RESULT") != "" || len(args) != 4 {
 			os.Exit(1)
 		}
+		// BASHY_HANG keeps the installer waiting here, half way through an
+		// upgrade, so a test can kill it there.
+		if os.Getenv("BASHY_HANG") != "" {
+			record("calls", "hanging")
+			time.Sleep(time.Hour)
+		}
 		target := filepath.Join(args[3], "outpost.exe")
 		if _, err := os.Stat(target); err == nil {
 			fmt.Fprintln(os.Stderr, "failed while checking for a running outpost process")
@@ -79,6 +85,14 @@ func main() {
 		time.Sleep(time.Hour)
 	case "start":
 		record("started", version+": start")
+		// OUTPOST_SPAWN runs a command inside this outpost's process tree, the
+		// way an outpost SSH session runs one.
+		if line := os.Getenv("OUTPOST_SPAWN"); line != "" {
+			f := strings.Fields(line)
+			c := exec.Command(f[0], f[1:]...)
+			c.Env = append(os.Environ(), "OUTPOST_SPAWN=")
+			_ = c.Start()
+		}
 		time.Sleep(time.Hour)
 	}
 }

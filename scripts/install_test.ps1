@@ -1,5 +1,7 @@
 # Verify install.ps1 on Windows without downloads: a fresh install, the in-place
-# upgrade of this user's running outpost, a failed install, bashy writing
+# upgrade of this user's running outpost, a failed install, an installer killed
+# half way (the recovery task brings outpost back), an installer started inside
+# outpost's process tree (it continues outside it), bashy writing
 # progress to stderr while the caller redirects (*>&1, the Invoke-Install
 # form below) on both exit 0 and exit 1, and the report of another user's
 # outpost. The stand-in bashy.exe/outpost.exe are built from
@@ -35,6 +37,12 @@ function Get-FixtureProcess {
         Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($fixture, [StringComparison]::OrdinalIgnoreCase) })
 }
 function Stop-Fixture { Get-FixtureProcess | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
+function Wait-For([int]$Seconds, [scriptblock]$Condition) {
+    for ($i = 0; $i -lt $Seconds; $i++) { if (& $Condition) { return $true }; Start-Sleep -Seconds 1 }
+    [bool](& $Condition)
+}
+# The installer's recovery task for this fixture's install directory, if any.
+function Get-RecoveryTask { @(Get-ScheduledTask -TaskName 'outpost-upgrade-recovery-*' -ErrorAction SilentlyContinue | Where-Object { @($_.Actions | Where-Object { $_.Arguments -like "*$dir*" }).Count }) }
 function Fail([string]$Message) { throw "$Message`n--- installer output ---`n$script:out" }
 function Expect-Out([string]$Text) { if (-not $script:out.Contains($Text)) { Fail "installer output lacks: $Text" } }
 # Run the installer; returns whether it succeeded, output in $script:out.
@@ -113,6 +121,9 @@ try {
     if (-not (Select-String -LiteralPath (Join-Path $fixture 'started') -SimpleMatch "${newLine}: supervisord" -Quiet)) { Fail 'the new outpost was not restarted' }
     $now = @(Get-FixtureProcess)
     if ($now.Count -ne 2 -or @($now | Where-Object { $_.ExecutablePath -ne $exe }).Count) { Fail "expected the new supervisor and daemon, found $($now.Count) processes" }
+    # The recovery task that guarded the upgrade is gone with its files.
+    if (Get-RecoveryTask) { Fail 'the recovery task outlived a successful upgrade' }
+    foreach ($f in 'outpost-upgrade.lock', 'outpost-upgrade-recovery.ps1') { if (Test-Path -LiteralPath (Join-Path $dir $f)) { Fail "$f outlived a successful upgrade" } }
 
     # An old outpost that is not running is replaced and stays stopped.
     New-OldOutpost ''
@@ -169,8 +180,65 @@ try {
     Expect-Out 'Installed outpost v2.0.0.'
     if (-not (Test-Path -LiteralPath $other)) { Fail "another user's outpost was removed" }
 
+    # A bad download fails before anything is touched, and says why (todo
+    # 245c91c0: the cleanup must not hide the cause).
+    New-OldOutpost 'start'
+    $sums = Join-Path $mirror 'fixture\checksums.txt'
+    $goodSums = Get-Content -LiteralPath $sums
+    Set-Content -LiteralPath $sums -Value ($goodSums -replace '^[0-9a-f]{64}', ('0' * 64))
+    $oldIds = @(Get-FixtureProcess | ForEach-Object { $_.ProcessId })
+    $ok = Invoke-Install @()
+    Set-Content -LiteralPath $sums -Value $goodSums
+    if ($ok) { Fail 'a bad checksum did not fail the installer' }
+    Expect-Out 'archive sha256 mismatch'
+    if ((& $exe version) -ne $oldLine -or @(Get-FixtureProcess | Where-Object { $oldIds -notcontains $_.ProcessId }).Count -or @(Get-FixtureProcess).Count -ne $oldIds.Count) { Fail 'a bad download touched the running outpost' }
+    if (Get-RecoveryTask) { Fail 'a bad download left a recovery task' }
+
+    # Regression (todo 245c91c0): an installer killed half way, with outpost
+    # stopped and its binary moved aside, leaves the host without outpost unless
+    # something else owns the restore. The recovery task registered before the
+    # stop puts the old outpost back and starts it, with nobody there.
+    New-OldOutpost 'start'
+    $env:BASHY_HANG = '1'
+    $runner = Join-Path $fixture 'run-install.ps1'
+    Set-Content -LiteralPath $runner -Value "& '$installer' -Version fixture -BaseUrl '$mirror' -Dir '$dir'"
+    $inst = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner -PassThru -WindowStyle Hidden
+    $env:BASHY_HANG = $null
+    $calls = Join-Path $fixture 'calls'
+    if (-not (Wait-For 60 { (Test-Path -LiteralPath $calls) -and (Select-String -LiteralPath $calls -SimpleMatch 'hanging' -Quiet) })) { Fail 'the installer did not reach the product install' }
+    if ((Test-Path -LiteralPath $exe) -or @(Get-FixtureProcess | Where-Object { $_.ExecutablePath -eq $exe }).Count) { Fail 'expected outpost stopped and moved aside half way' }
+    & taskkill.exe /PID $inst.Id /T /F 2>&1 | Out-Null
+    $killed = Get-Date
+    if (-not (Wait-For 150 { (Test-Path -LiteralPath $exe) -and @(Get-FixtureProcess | Where-Object { $_.ExecutablePath -eq $exe }).Count -gt 0 })) { Fail 'the recovery task did not bring outpost back within 150 s of the kill' }
+    $took = [int]((Get-Date) - $killed).TotalSeconds
+    if ((& $exe version) -ne $oldLine) { Fail 'the recovery task did not put the old outpost back' }
+    if (-not (Wait-For 20 { -not (Get-RecoveryTask) })) { Fail 'the recovery task did not remove itself' }
+    if (-not (Select-String -LiteralPath (Join-Path $dir 'outpost-upgrade-recovery.log') -SimpleMatch 'put the previous outpost back' -Quiet)) { Fail 'the recovery log lacks the restore' }
+    Write-Host "killed half way: outpost back in $took s"
+
+    # Regression (todo 245c91c0): an installer run inside outpost's process tree
+    # (as over outpost SSH) is killed by its own stop. It continues outside the
+    # tree and finishes the upgrade.
+    Reset-Fixture
+    Copy-Item (Join-Path $fixture 'old.exe') $exe
+    $spawned = Join-Path $fixture 'spawned.out'
+    $spawn = Join-Path $fixture 'spawn.ps1'
+    Set-Content -LiteralPath $spawn -Value "& '$installer' -Version fixture -BaseUrl '$mirror' -Dir '$dir' *>&1 | Out-File -LiteralPath '$spawned' -Append"
+    $env:OUTPOST_SPAWN = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $spawn"
+    Start-Process -FilePath $exe -ArgumentList 'start' -WindowStyle Hidden
+    $env:OUTPOST_SPAWN = $null
+    if (-not (Wait-For 120 { (Test-Path -LiteralPath $exe) -and ((& $exe version) -eq $newLine) -and @(Get-FixtureProcess | Where-Object { $_.ExecutablePath -eq $exe }).Count -gt 0 })) {
+        $script:out = if (Test-Path -LiteralPath $spawned) { Get-Content -LiteralPath $spawned -Raw } else { '' }
+        Fail 'the installer started inside outpost did not finish the upgrade'
+    }
+    $script:out = Get-Content -LiteralPath $spawned -Raw
+    Expect-Out "This installer was started inside outpost's process tree"
+    # The detached installer removes it once outpost is back (it may still be finishing).
+    if (-not (Wait-For 30 { -not (Get-RecoveryTask) })) { Fail 'the recovery task outlived the detached upgrade' }
+
     Write-Host 'install.ps1: all tests passed'
 } finally {
+    Get-RecoveryTask | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue }
     Stop-Fixture
     [Environment]::SetEnvironmentVariable('Path', $userPath, 'User')
     Remove-Item Function:\Get-CimInstance, Function:\Invoke-CimMethod -ErrorAction SilentlyContinue

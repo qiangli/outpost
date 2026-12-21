@@ -78,6 +78,7 @@ func TestRenderWindowsStartupTask(t *testing.T) {
 		"-LogonType S4U",    // run as user, no stored password
 		"-RunLevel Limited", // regular user, not elevated
 		"-RestartCount",     // task-level restart backstop (restart-on-failure)
+		"-RepetitionInterval (New-TimeSpan -Minutes 1)", // restarts a killed outpost (245c91c0)
 		"-RestartInterval",  // ... complementing the supervisor's own restart
 	)
 	assertAbsent(t, "windows startup task", got, "-AtLogOn", "Interactive")
@@ -131,6 +132,7 @@ func TestRenderWindowsLogonTask(t *testing.T) {
 		`-User 'EXAMPLE\Dev'`,
 		"-LogonType Interactive ", // cmdlet enum (NOT InteractiveToken)
 		"-RunLevel Limited",
+		"-RepetitionInterval (New-TimeSpan -Minutes 1)", // restarts a killed outpost (245c91c0)
 	)
 	assertAbsent(t, "windows logon task", got, "InteractiveToken", "-AtStartup")
 }
