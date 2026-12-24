@@ -204,11 +204,11 @@ func (w *Waiter) Run(ctx context.Context) error {
 		case http.StatusOK:
 			w.touchAlive()
 			timeoutStreak = 0
-			resetBackoff()
 			if resp.Cursor != "" {
 				cursor = resp.Cursor
 			}
 			if !resp.Pending {
+				resetBackoff()
 				if !longPoll {
 					if !w.sleep(ctx, w.PollInterval) {
 						return nil
@@ -217,7 +217,7 @@ func (w *Waiter) Run(ctx context.Context) error {
 				continue
 			}
 			// Handle kinds in order given.
-			stopped := false
+			stopped, failed, handled := false, false, false
 			for _, k := range resp.Kinds {
 				var herr error
 				switch k {
@@ -230,6 +230,7 @@ func (w *Waiter) Run(ctx context.Context) error {
 				default:
 					continue
 				}
+				handled = true
 				if errors.Is(herr, weave.ErrHubLacksRequestWait) {
 					if !logged404 {
 						w.logf("requestwait: hub does not support request wait; keeping legacy behaviour")
@@ -240,12 +241,24 @@ func (w *Waiter) Run(ctx context.Context) error {
 				}
 				if herr != nil && ctx.Err() == nil {
 					w.logf("requestwait: handle %s: %v", k, herr)
+					failed = true
 				}
 			}
 			if stopped {
 				return nil
 			}
+			if !handled {
+				w.logf("requestwait: this outpost knows none of the pending kinds %q; a newer one does (`bashy outpost upgrade --direct`)", resp.Kinds)
+			}
+			if failed || !handled {
+				// The work is still there, so the hub would answer at once.
+				if !w.sleep(ctx, nextBackoff()) {
+					return nil
+				}
+				continue
+			}
 			// Wait again at once.
+			resetBackoff()
 			continue
 		case http.StatusNotFound:
 			if !logged404 {

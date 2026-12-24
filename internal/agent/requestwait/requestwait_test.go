@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -389,5 +390,83 @@ func TestRequestWaitAliveFileTracksHealth(t *testing.T) {
 	}
 	if _, err := os.Stat(alive); !os.IsNotExist(err) {
 		t.Fatalf("alive file left behind after the waiter stopped: %v", err)
+	}
+}
+
+// failingWaiter runs a waiter against a hub that always has work of these kinds. handle says
+// how the drain of each pass ends. It returns the sleeps, and how often the hub
+// was asked and the second kind was run, after maxSleeps sleeps or 50 requests.
+func failingWaiter(t *testing.T, kinds string, maxSleeps int, handle func(pass int) error) (sleeps []time.Duration, requests, others int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests >= 50 {
+			cancel()
+		}
+		fmt.Fprintf(w, `{"pending":true,"kinds":[%s],"cursor":"c1"}`, kinds)
+	}))
+	defer srv.Close()
+	wtr := baseWaiter(srv.URL)
+	wtr.BackoffBase, wtr.BackoffCap = 0, 0 // the defaults: 1 s and 60 s
+	pass := 0
+	wtr.Drain = func(context.Context) error { pass++; return handle(pass) }
+	wtr.Runner = func(context.Context, string, ...string) error { others++; return nil }
+	wtr.Sleep = func(_ context.Context, d time.Duration) bool {
+		sleeps = append(sleeps, d)
+		if len(sleeps) == maxSleeps {
+			cancel()
+			return false
+		}
+		return true
+	}
+	if err := wtr.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close() // waits for the last request, so the counts are final
+	return sleeps, requests, others
+}
+
+// An error that lasts must not make the waiter ask again without a pause. The
+// other kinds of the same answer are handled all the same.
+func TestRequestWaitLastingHandlerErrorBacksOff(t *testing.T) {
+	sleeps, requests, others := failingWaiter(t, `"gateway","chat"`, 8, func(int) error { return errors.New("no access") })
+	want := []time.Duration{1, 2, 4, 8, 16, 32, 60, 60}
+	for i := range want {
+		want[i] *= time.Second
+	}
+	if !slices.Equal(sleeps, want) || requests != len(want) || others != len(want) {
+		t.Fatalf("sleeps %v, %d requests, other kind run %d times; want %v and %d of each", sleeps, requests, others, want, len(want))
+	}
+}
+
+// Only a pass without an error ends the backoff, and it is followed by no pause.
+func TestRequestWaitHandlerBackoffEndsWithACleanPass(t *testing.T) {
+	sleeps, requests, _ := failingWaiter(t, `"gateway","chat"`, 4, func(pass int) error {
+		if pass == 3 || pass == 4 {
+			return nil
+		}
+		return errors.New("no access")
+	})
+	want := []time.Duration{time.Second, 2 * time.Second, time.Second, 2 * time.Second}
+	if !slices.Equal(sleeps, want) || requests != 6 {
+		t.Fatalf("sleeps %v after %d requests, want %v after 6", sleeps, requests, want)
+	}
+}
+
+// A newer hub may send a kind this outpost does not know. When nothing in the
+// answer could be handled, the work stays and the waiter must pause; a known
+// kind beside it is handled as always, without a pause.
+func TestRequestWaitUnknownKinds(t *testing.T) {
+	ok := func(int) error { return nil }
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	for _, kinds := range []string{`"later"`, `"later","more"`, ``} {
+		if sleeps, requests, others := failingWaiter(t, kinds, 3, ok); !slices.Equal(sleeps, want) || requests != 3 || others != 0 {
+			t.Errorf("kinds [%s]: sleeps %v after %d requests, %d handled; want %v after 3, 0 handled", kinds, sleeps, requests, others, want)
+		}
+	}
+	if sleeps, requests, others := failingWaiter(t, `"later","chat"`, 3, ok); len(sleeps) != 0 || requests != 50 || others < 49 {
+		t.Errorf("known kind beside an unknown one: sleeps %v, %d requests, %d handled; want no sleep and each handled", sleeps, requests, others)
 	}
 }
