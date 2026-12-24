@@ -107,19 +107,19 @@ func NewRendezvous(host *Host, agentName, cloudboxURL, accessToken string, log *
 	}
 	hc := &http.Client{Timeout: 15 * time.Second}
 	return &Rendezvous{
-		host:        host,
-		agentName:   agentName,
-		cloudboxURL: cloudboxURL,
-		accessToken: accessToken,
-		hc:          hc,
-		signal:      &peerplane.Client{BaseURL: cloudboxURL, Token: accessToken, HC: hc},
-		log:         log,
-		interval:    60 * time.Second,
+		host:         host,
+		agentName:    agentName,
+		cloudboxURL:  cloudboxURL,
+		accessToken:  accessToken,
+		hc:           hc,
+		signal:       &peerplane.Client{BaseURL: cloudboxURL, Token: accessToken, HC: hc},
+		log:          log,
+		interval:     60 * time.Second,
 		hostPeers:    make(map[string]string),
 		ownedHosts:   make(map[string]bool),
 		ownedPeerIDs: make(map[peer.ID]string),
 		aliases:      make(map[string]string),
-		dialState:   make(map[peer.ID]*peerDial),
+		dialState:    make(map[peer.ID]*peerDial),
 	}
 }
 
