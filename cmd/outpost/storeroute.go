@@ -14,6 +14,8 @@ import (
 	"github.com/qiangli/outpost/internal/agent/admincore"
 	"github.com/qiangli/outpost/internal/agent/mesh"
 	"github.com/qiangli/outpost/internal/agent/storeroute"
+
+	"github.com/qiangli/yoke/pkg/hostguard"
 )
 
 // serveStoreRoute listens on 127.0.0.1:<storeroute.DefaultPort> and routes
@@ -25,7 +27,11 @@ func serveStoreRoute(ctx context.Context, self string, local func() ([]admincore
 		slog.Warn("storeroute: listen failed", "err", err)
 		return nil
 	}
-	srv := &http.Server{Handler: storeRouteHandler(self, local, fwd, resolve), ReadHeaderTimeout: 10 * time.Second}
+	// Stand hostguard in front of the loopback s3 bucket router: it proxies to
+	// the local s3 backend with signed URLs passing through, so only a request
+	// made to this computer's own name, from no web page, may reach it. Local
+	// s3 clients send no Origin and a loopback Host, so they pass.
+	srv := &http.Server{Handler: hostguard.Wrap(hostguard.Options{}, storeRouteHandler(self, local, fwd, resolve)), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	_ = srv.Serve(ln)
 	return nil
