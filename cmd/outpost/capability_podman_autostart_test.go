@@ -341,3 +341,39 @@ func TestPodmanCommandEnvInjectsWindowsSystem32(t *testing.T) {
 		t.Fatalf("linux env modified: %v", got4)
 	}
 }
+
+// The state is written before an attempt starts, and not again by the caller:
+// an attempt that fails at once must not have its result overwritten by an
+// older "starting". A probe during the attempt keeps to the same order.
+func TestPodmanCapabilityAutostartStateIsWrittenBeforeTheAttempt(t *testing.T) {
+	const starting = "unavailable: starting podman machine..."
+	seen, release := make(chan string), make(chan struct{})
+	c := &podmanCapability{Apps: agent.NewAppRegistry(), BackoffBase: 10 * time.Second}
+	c.EnsureMachine = func(context.Context) (string, error) {
+		seen <- c.Unavailable()
+		<-release
+		return "", errors.New("exit 1")
+	}
+	first := service.Config{Settings: map[string]string{"autostart_machine": "true"}}
+	later := service.Config{Settings: map[string]string{"autostart_machine": "true", "socket": "/later.sock"}}
+	if reason := c.triggerAutostart(first); reason != "" {
+		t.Errorf("the caller gets %q to write after the start, want nothing", reason)
+	}
+	if got := <-seen; got != starting {
+		t.Errorf("state when the attempt begins = %q, want %q", got, starting)
+	}
+	if reason := c.triggerAutostart(later); reason != "" {
+		t.Errorf("a probe during the attempt gets %q to write, want nothing", reason)
+	}
+	close(release)
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(c.Unavailable(), "retry in 10s") {
+		if time.Now().After(deadline) {
+			t.Fatalf("state after the attempt = %q, want retry in 10s", c.Unavailable())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if cfg, _ := c.pending(); cfg.Settings["socket"] != "/later.sock" {
+		t.Errorf("the settings of the later probe were lost: %v", cfg.Settings)
+	}
+}

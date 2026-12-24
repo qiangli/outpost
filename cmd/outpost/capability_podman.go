@@ -116,8 +116,9 @@ func (c *podmanCapability) Activate(ctx context.Context, cfg service.Config) err
 		if isAbsent(err) {
 			c.withdrawApp()
 			if autostart {
-				reason := c.triggerAutostart(cfg)
-				c.set("podman", cfg, reason)
+				if reason := c.triggerAutostart(cfg); reason != "" {
+					c.set("podman", cfg, reason)
+				}
 				return nil
 			}
 			c.set("podman", cfg, err.Error())
@@ -153,12 +154,18 @@ func (c *podmanCapability) Activate(ctx context.Context, cfg service.Config) err
 	return nil
 }
 
+// triggerAutostart starts an attempt unless one runs or has to wait, and
+// returns the reason to record. While an attempt runs it records the reason
+// itself, under c.mu, and returns "": the attempt takes c.mu before it records
+// its result, so an older "starting" never overwrites that result.
 func (c *podmanCapability) triggerAutostart(cfg service.Config) string {
+	const starting = "unavailable: starting podman machine..."
 	c.mu.Lock()
 	now := c.now()
 	if c.starting {
+		c.set("podman", cfg, starting)
 		c.mu.Unlock()
-		return "unavailable: starting podman machine..."
+		return ""
 	}
 	if c.noMachine && now.Before(c.nextTry) {
 		msg := "unavailable: " + c.lastErr
@@ -178,6 +185,7 @@ func (c *podmanCapability) triggerAutostart(cfg service.Config) string {
 	runCtx, cancel := context.WithCancel(context.Background())
 	c.starting = true
 	c.startCancel = cancel
+	c.set("podman", cfg, starting)
 	c.mu.Unlock()
 
 	go func() {
@@ -220,7 +228,7 @@ func (c *podmanCapability) triggerAutostart(cfg service.Config) string {
 			c.set("podman", cfg, nextReason)
 		}
 	}()
-	return "unavailable: starting podman machine..."
+	return ""
 }
 
 func (c *podmanCapability) withdrawApp() {
