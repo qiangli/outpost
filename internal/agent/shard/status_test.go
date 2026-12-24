@@ -24,6 +24,8 @@ func TestPingPeer_OverMesh(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	worker.Forwarder().AllowPeer(leader.LibP2PHost().ID())
+	leader.Forwarder().AllowPeer(worker.LibP2PHost().ID())
 
 	// Worker: a model + budget + an active shard, serving control.
 	wm := NewManager(ManagerConfig{

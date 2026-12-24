@@ -47,6 +47,7 @@ func TestForwardOverMesh(t *testing.T) {
 			go func(c net.Conn) { defer c.Close(); _, _ = io.Copy(c, c) }(c)
 		}
 	}()
+	worker.Forwarder().AllowPeer(client.LibP2PHost().ID())
 	worker.Forwarder().Expose("echo", echoLn.Addr().String())
 
 	// client: a forward listener → (worker, "echo").
@@ -85,6 +86,7 @@ func TestForwardRejectsUnknownService(t *testing.T) {
 	client := newTestHost(t)
 	defer client.Close()
 	connectHosts(t, client, worker)
+	worker.Forwarder().AllowPeer(client.LibP2PHost().ID())
 	// worker exposes nothing.
 
 	fwdLn, err := client.Forwarder().Listen("127.0.0.1:0", worker.PeerID(), "nope")

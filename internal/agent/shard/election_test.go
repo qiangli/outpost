@@ -26,6 +26,8 @@ func TestElect_SelfIsMostCapacity(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	worker.Forwarder().AllowPeer(leader.LibP2PHost().ID())
+	leader.Forwarder().AllowPeer(worker.LibP2PHost().ID())
 
 	// Worker: smaller budget (16GB), serving control so the ping resolves.
 	wm := NewManager(ManagerConfig{
@@ -83,6 +85,8 @@ func TestElect_DefersToBiggerPeer(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	worker.Forwarder().AllowPeer(leader.LibP2PHost().ID())
+	leader.Forwarder().AllowPeer(worker.LibP2PHost().ID())
 
 	// Peer "worker" actually has the bigger budget (96GB).
 	wm := NewManager(ManagerConfig{

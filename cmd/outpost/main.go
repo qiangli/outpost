@@ -598,6 +598,7 @@ func startCmd() *cobra.Command {
 			if meshHost != nil {
 				if cb := cloudboxHTTPBase(fc); cb != "" {
 					meshRdv = mesh.NewRendezvous(meshHost, fc.AgentName, cb, fc.AccessToken, slog.Default())
+					meshHost.Forwarder().SetAuthorizer(meshRdv.AuthorizeForward)
 				}
 			}
 			// The peer-plane prober and the mesh rendezvous both announce to

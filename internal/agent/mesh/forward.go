@@ -37,6 +37,8 @@ type Forwarder struct {
 	mu        sync.RWMutex
 	exposed   map[string]string         // service name → loopback addr (e.g. "rpc" → "127.0.0.1:50052")
 	listeners map[string]*listenerEntry // bound addr → active forward listener
+	allowed   map[peer.ID]bool          // explicitly authorized remote peers (fail-closed)
+	authorize func(peer.ID, string) bool
 }
 
 type listenerEntry struct {
@@ -54,6 +56,7 @@ func newForwarder(host *Host, log *slog.Logger) *Forwarder {
 		log:       log,
 		exposed:   map[string]string{},
 		listeners: map[string]*listenerEntry{},
+		allowed:   map[peer.ID]bool{},
 	}
 	host.h.SetStreamHandler(ForwardProtocol, f.handleStream)
 	return f
@@ -112,6 +115,47 @@ func (f *Forwarder) Unexpose(name string) {
 	f.mu.Lock()
 	delete(f.exposed, name)
 	f.mu.Unlock()
+}
+
+// AllowPeer grants pid permission to open forwarded streams to exposed services.
+func (f *Forwarder) AllowPeer(pid peer.ID) {
+	f.mu.Lock()
+	if f.allowed == nil {
+		f.allowed = map[peer.ID]bool{}
+	}
+	f.allowed[pid] = true
+	f.mu.Unlock()
+}
+
+// SetAllowedPeers replaces the authorized remote peer set atomically.
+func (f *Forwarder) SetAllowedPeers(pids []peer.ID) {
+	next := make(map[peer.ID]bool, len(pids))
+	for _, pid := range pids {
+		next[pid] = true
+	}
+	f.mu.Lock()
+	f.allowed = next
+	f.mu.Unlock()
+}
+
+// SetAuthorizer installs a dynamic authorization predicate for inbound forward
+// streams. When nil, handleStream falls back to the explicit peer allowlist and
+// fails closed when no peer is authorized.
+func (f *Forwarder) SetAuthorizer(fn func(peer.ID, string) bool) {
+	f.mu.Lock()
+	f.authorize = fn
+	f.mu.Unlock()
+}
+
+func (f *Forwarder) peerAllowed(remote peer.ID, service string) bool {
+	f.mu.RLock()
+	fn := f.authorize
+	ok := f.allowed[remote]
+	f.mu.RUnlock()
+	if fn != nil {
+		return fn(remote, service)
+	}
+	return ok
 }
 
 // Listen opens a local TCP listener; every accepted connection is bridged over
@@ -179,11 +223,18 @@ func (f *Forwarder) handleStream(s network.Stream) {
 	}
 	_ = s.SetReadDeadline(time.Time{})
 
+	remote := s.Conn().RemotePeer()
+	if !f.peerAllowed(remote, name) {
+		f.log.Warn("mesh forward: unauthorized peer rejected", "service", name, "peer", remote.String())
+		s.Reset()
+		return
+	}
+
 	f.mu.RLock()
 	addr, ok := f.exposed[name]
 	f.mu.RUnlock()
 	if !ok {
-		f.log.Debug("mesh forward: unknown service", "service", name, "peer", s.Conn().RemotePeer().String())
+		f.log.Debug("mesh forward: unknown service", "service", name, "peer", remote.String())
 		s.Reset()
 		return
 	}

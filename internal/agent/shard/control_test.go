@@ -28,6 +28,8 @@ func TestOrchestrate_TellsWorkersOverMesh(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	worker.Forwarder().AllowPeer(leader.LibP2PHost().ID())
+	leader.Forwarder().AllowPeer(worker.LibP2PHost().ID())
 
 	// Worker: serve the control endpoint, recording form requests.
 	wm := NewManager(ManagerConfig{

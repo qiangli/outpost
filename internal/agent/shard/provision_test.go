@@ -51,6 +51,8 @@ func newFreshMeshPair(t *testing.T) (*freshMeshPair, func()) {
 	}); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	workerHost.Forwarder().AllowPeer(leaderHost.LibP2PHost().ID())
+	leaderHost.Forwarder().AllowPeer(workerHost.LibP2PHost().ID())
 
 	p := &freshMeshPair{
 		ensureCalls:  make(chan struct{}, 16),

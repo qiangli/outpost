@@ -88,6 +88,8 @@ func TestShardChannelsOverRealMesh(t *testing.T) {
 		t.Fatalf("worker Apply: %v", err)
 	}
 	defer cleanup()
+	worker.Forwarder().AllowPeer(leader.LibP2PHost().ID())
+	leader.Forwarder().AllowPeer(worker.LibP2PHost().ID())
 
 	// Leader side: the forward the ring uses to reach rank 1's data service.
 	ln, err := leader.Forwarder().Listen("127.0.0.1:0", worker.PeerID(), DataService)

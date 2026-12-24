@@ -35,6 +35,7 @@ func TestRPCForwardDemo(t *testing.T) {
 	defer client.Close()
 	connectHosts(t, client, worker)
 
+	worker.Forwarder().AllowPeer(client.LibP2PHost().ID())
 	worker.Forwarder().Expose("rpc", rpcAddr)
 	ln, err := client.Forwarder().Listen(listenAddr, worker.PeerID(), "rpc")
 	if err != nil {

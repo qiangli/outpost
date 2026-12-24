@@ -45,6 +45,17 @@ type Rendezvous struct {
 	// peers only by id — for the live link class to that host.
 	mu        sync.Mutex
 	hostPeers map[string]string
+	// ownedHosts holds the host names last reported by peerstatus.Fetch with
+	// Owned && !Shared; ownedPeerIDs maps those hosts' rendezvous-learned peer
+	// IDs (never populated from drainInbox or mDNS).
+	ownedHosts   map[string]bool
+	ownedPeerIDs map[peer.ID]string // peer ID → owning host name
+
+	// On-demand single-flight refresh for owned peers that dial us before the
+	// first periodic tick or during the first minute after a restart.
+	ownedRefreshMu     sync.Mutex
+	ownedRefreshing    chan struct{}
+	lastOwnedRefreshAt time.Time
 
 	// aliases maps the lower-cased ALIAS cloudbox files a paired host under
 	// to that host's REGISTERED name — the only key hostPeers is ever written
@@ -104,8 +115,10 @@ func NewRendezvous(host *Host, agentName, cloudboxURL, accessToken string, log *
 		signal:      &peerplane.Client{BaseURL: cloudboxURL, Token: accessToken, HC: hc},
 		log:         log,
 		interval:    60 * time.Second,
-		hostPeers:   make(map[string]string),
-		aliases:     make(map[string]string),
+		hostPeers:    make(map[string]string),
+		ownedHosts:   make(map[string]bool),
+		ownedPeerIDs: make(map[peer.ID]string),
+		aliases:      make(map[string]string),
 		dialState:   make(map[peer.ID]*peerDial),
 	}
 }
@@ -243,13 +256,119 @@ func (r *Rendezvous) canonicalHostLocked(host string) string {
 func (r *Rendezvous) observePeers(peers []peerstatus.Peer) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	owned := make(map[string]bool, len(peers))
 	for _, p := range peers {
+		if p.Host == "" {
+			continue
+		}
+		if p.Owned && !p.Shared {
+			owned[p.Host] = true
+		}
 		alias := strings.TrimSpace(p.Alias)
-		if p.Host == "" || alias == "" || strings.EqualFold(alias, p.Host) {
+		if alias == "" || strings.EqualFold(alias, p.Host) {
 			continue
 		}
 		r.aliases[strings.ToLower(alias)] = p.Host
 	}
+	r.ownedHosts = owned
+	for pid, host := range r.ownedPeerIDs {
+		if !owned[host] {
+			delete(r.ownedPeerIDs, pid)
+		}
+	}
+}
+
+const (
+	ownedRefreshGap     = 5 * time.Second
+	ownedRefreshTimeout = 3 * time.Second
+)
+
+// AuthorizeForward reports whether pid belongs to an authoritative same-owner
+// peer learned from peerstatus.Fetch (Owned && !Shared) and rendezvous Connect.
+// On a miss, triggers at most one rate-limited, single-flight refresh so an
+// owned peer that dialed before our first tick or right after a restart is not
+// stranded for up to a minute. Fails closed when r is nil, the hub is
+// unreachable, or the peer is not Owned && !Shared.
+func (r *Rendezvous) AuthorizeForward(pid peer.ID, _ string) bool {
+	if r == nil {
+		return false
+	}
+	if r.isOwnedPeer(pid) {
+		return true
+	}
+	r.refreshOwnedPeersOnMiss()
+	return r.isOwnedPeer(pid)
+}
+
+func (r *Rendezvous) isOwnedPeer(pid peer.ID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	host, ok := r.ownedPeerIDs[pid]
+	return ok && r.ownedHosts[host]
+}
+
+func (r *Rendezvous) refreshOwnedPeersOnMiss() {
+	if r.cloudboxURL == "" || r.accessToken == "" || r.signal == nil {
+		return
+	}
+	r.ownedRefreshMu.Lock()
+	if ch := r.ownedRefreshing; ch != nil {
+		r.ownedRefreshMu.Unlock()
+		<-ch
+		return
+	}
+	if !r.lastOwnedRefreshAt.IsZero() && time.Since(r.lastOwnedRefreshAt) < ownedRefreshGap {
+		r.ownedRefreshMu.Unlock()
+		return
+	}
+	ch := make(chan struct{})
+	r.ownedRefreshing = ch
+	r.lastOwnedRefreshAt = time.Now()
+	r.ownedRefreshMu.Unlock()
+
+	defer func() {
+		r.ownedRefreshMu.Lock()
+		r.ownedRefreshing = nil
+		close(ch)
+		r.ownedRefreshMu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), ownedRefreshTimeout)
+	defer cancel()
+	peers, err := peerstatus.Fetch(ctx, r.cloudboxURL, r.accessToken, r.hc)
+	if err != nil {
+		r.log.Debug("mesh: on-demand owned-peer fetch failed", "err", err)
+		return
+	}
+	r.observePeers(peers)
+	for _, p := range peers {
+		if p.Host == r.agentName || !p.Online || !p.Owned || p.Shared {
+			continue
+		}
+		tgt, err := r.signal.Connect(ctx, r.agentName, p.Host)
+		if err != nil {
+			r.log.Debug("mesh: on-demand connect-signal failed", "peer", p.Host, "err", err)
+			continue
+		}
+		r.rememberOwnedPeer(p.Host, tgt.Peer.PeerID)
+	}
+}
+
+// rememberOwnedPeer records a peer ID resolved via discoverAndDial for a host
+// listed as Owned && !Shared by peerstatus.Fetch.
+func (r *Rendezvous) rememberOwnedPeer(host, peerID string) {
+	if host == "" || peerID == "" {
+		return
+	}
+	pid, err := peer.Decode(peerID)
+	if err != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.ownedHosts[host] {
+		r.ownedPeerIDs[pid] = host
+	}
+	r.mu.Unlock()
 }
 
 // rememberPeer records the host→peer-id association learned during a tick.
@@ -552,6 +671,9 @@ func (r *Rendezvous) discoverAndDial(ctx context.Context) {
 		if err != nil {
 			r.log.Debug("mesh: connect-signal failed", "peer", p.Host, "err", err)
 			continue
+		}
+		if p.Owned && !p.Shared {
+			r.rememberOwnedPeer(p.Host, tgt.Peer.PeerID)
 		}
 		r.dial(ctx, tgt.Peer.PeerID, tgt.Peer.Candidates, p.Host)
 	}
