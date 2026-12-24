@@ -22,3 +22,7 @@ Wanted:
 1. A request for a machine on a satellite is collected with default settings, shown for approval and run exactly once, also when both pick-ups are on.
 2. Until it is collected the sender is told that it waits, why, and what fixes it; no silent queue.
 3. A test with one hub, one satellite and one attached machine with default settings: refused, approved once, sent twice with the same key. The existing tests passed because they did not cover this setup.
+
+Added after the live check: a cancel is queued for the same machine that does not collect, so a waiting request cannot be cancelled either. Wanted:
+
+4. Cancelling a request that no machine has collected takes effect on the hub at once, and it can never run afterwards. (The hub half is hosted work; the outpost must refuse a request cancelled before it was collected.)
