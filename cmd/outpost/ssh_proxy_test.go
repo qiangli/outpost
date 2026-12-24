@@ -208,13 +208,12 @@ func TestSSHProxyDirectFirstFallsBackToRelay(t *testing.T) {
 // naming both attempts — and return, never block on a prompt.
 func TestSSHProxyDirectFirstNeitherFailsFastNoPrompt(t *testing.T) {
 	port := closedLoopbackPort(t)
-	var prompted atomic.Int32
+	var relayCalls atomic.Int32
 	stubSSHProxySeams(t, nil, func(ctx context.Context, host string, stdin io.Reader, stdout io.Writer) error {
-		// The real relay refuses without a TTY instead of prompting;
-		// the stub models that refusal without any prompt surface.
-		if haveTTY() {
-			prompted.Add(1)
-		}
+		// The real relay refuses without a TTY instead of prompting. The
+		// stub models that refusal and never asks whether this machine
+		// has a terminal, so the result is the same with and without one.
+		relayCalls.Add(1)
 		return errors.New("re-elevate testhost: no TTY for password prompt")
 	})
 
@@ -234,8 +233,11 @@ func TestSSHProxyDirectFirstNeitherFailsFastNoPrompt(t *testing.T) {
 	if !strings.Contains(msg, "no TTY") {
 		t.Fatalf("error must surface the headless relay refusal, got: %v", err)
 	}
-	if prompted.Load() != 0 {
-		t.Fatal("relay leg prompted despite no TTY")
+	if n := relayCalls.Load(); n != 1 {
+		t.Fatalf("relay ran %d times after its refusal, want 1", n)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("stdout = %q, want nothing on the ssh stream", out.String())
 	}
 	t.Logf("neither-path error returned in %s", elapsed)
 }
