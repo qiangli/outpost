@@ -265,25 +265,25 @@ printf '%s  *%s\n' "$(printf '%s' "$good_hash" | tr 'a-f' 'A-F')" "$asset" >"$fi
 run_install || fail 'an uppercase *marker checksum entry was refused'
 expect_out 'Installed outpost v2.0.0.'
 cp "$fixture/checksums.good" "$fixture/checksums.txt"
-# A mirror may supply the archive, never (by default) the digests that verify
-# it: a mirror whose archive and checksums agree with each other but not with
-# the public release is refused, and the checksums came from GitHub over HTTPS.
+# With BASHY_RELEASE_CHECKSUMS=github a mirror supplies only the archive: one
+# whose archive and checksums agree with each other but not with the public
+# release is refused, and the checksums came from GitHub over HTTPS.
 mkdir -p "$fixture/mirror/fixture"
 touch "$fixture/payload/extra"
 tar -czf "$fixture/mirror/fixture/$asset" -C "$fixture/payload" bashy outpost bash sh bash.real sh.real extra
 mirror_hash=$(if command -v sha256sum >/dev/null; then sha256sum "$fixture/mirror/fixture/$asset"; else shasum -a 256 "$fixture/mirror/fixture/$asset"; fi)
 printf '%s  %s\n' "${mirror_hash%% *}" "$asset" >"$fixture/mirror/fixture/checksums.txt"
 fresh
-if run_install --base-url "$fixture/mirror"; then echo 'expected a mirror archive that disagrees with the public checksums to fail' >&2; exit 1; fi
+if BASHY_RELEASE_CHECKSUMS=github run_install --base-url "$fixture/mirror"; then echo 'expected a mirror archive that disagrees with the public checksums to fail' >&2; exit 1; fi
 expect_refused 'archive sha256 mismatch'
 grep -qxF 'https://github.com/qiangli/bashy/releases/download/fixture/checksums.txt' "$fixture/urls" \
     || fail 'checksums were not fetched from the public release over HTTPS in mirror mode'
-# The same mirror installs only when the user explicitly trusts its checksums,
-# and a misspelt BASHY_RELEASE_CHECKSUMS is refused with its fix.
-fresh
-BASHY_RELEASE_CHECKSUMS=mirror run_install --base-url "$fixture/mirror" || fail 'explicit mirror checksums were refused'
-expect_out 'Installed outpost v2.0.0.'
 unset BASHY_RELEASE_CHECKSUMS
+# By default the mirror the person chose supplies its own checksums, and a
+# misspelt BASHY_RELEASE_CHECKSUMS is refused with its fix.
+fresh
+run_install --base-url "$fixture/mirror" || fail 'the chosen mirror was refused'
+expect_out 'Installed outpost v2.0.0.'
 fresh
 if BASHY_RELEASE_CHECKSUMS=bogus run_install --base-url "$fixture/mirror"; then echo 'expected a bad BASHY_RELEASE_CHECKSUMS to fail' >&2; exit 1; fi
 expect_refused "BASHY_RELEASE_CHECKSUMS must be 'github' or 'mirror'"
