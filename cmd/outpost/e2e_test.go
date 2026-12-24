@@ -110,7 +110,7 @@ type daemon struct {
 }
 
 // spawnDaemon starts an `outpost start` subprocess against an isolated
-// XDG layout on a random loopback port. Waits up to ~8 s for /healthz
+// XDG layout on a random loopback port. Waits up to 60 s for /healthz
 // to respond. Cleanup is installed before any readiness checks.
 func spawnDaemon(t *testing.T) *daemon {
 	t.Helper()
@@ -148,8 +148,9 @@ func spawnDaemon(t *testing.T) *daemon {
 
 func (d *daemon) waitReady(t *testing.T) {
 	t.Helper()
-	// Wait for /healthz to flip OK.
-	deadline := time.Now().Add(8 * time.Second)
+	// Wait for /healthz to flip OK. A guard against a hung daemon, not a
+	// speed promise: a daemon that dies fails the test at once, below.
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		resp, err := e2eHTTPClient.Get("http://" + d.addr + "/healthz")
 		if err == nil {
@@ -201,7 +202,9 @@ func (d *daemon) cli(ctx context.Context, args ...string) (string, error) {
 // noisy than wrapping every call in an if.
 func (d *daemon) mustCLI(t *testing.T, args ...string) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// A guard against a hung command, not a speed promise: a busy machine
+	// may need well over ten seconds to start the CLI.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	out, err := d.cli(ctx, args...)
 	if err != nil {
