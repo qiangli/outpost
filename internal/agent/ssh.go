@@ -192,12 +192,8 @@ func sshHandler(deps sshHandlerDeps) gin.HandlerFunc {
 			}
 		}
 		if cloudboxVouched {
-			// The locally held grant copy is the authority for this entry:
-			// a caller it does not admit is refused (the hub always states
-			// the caller it vouches for, so an empty one is refused too).
-			// With no rule copy at all there is nothing to decide against:
-			// the connection proceeds as it always has and the gap is
-			// recorded, so no feature the owner relies on is taken away.
+			// A vouched caller needs a local rules store. An empty store
+			// admits only the paired owner. Without a store, refuse everyone.
 			known := deps.Grants != nil
 			switch {
 			case known && !deps.Grants.AllowFresh(c.Request.Context(), "ssh", caller):
@@ -207,9 +203,10 @@ func sshHandler(deps sshHandlerDeps) gin.HandlerFunc {
 				c.String(http.StatusForbidden, "SSH caller is not admitted by the host owner's rules; sign in as the host owner or ask the owner to grant ssh access")
 				return
 			case !known:
-				slog.Warn("ssh: vouched caller not checked: no local rule copy",
-					"caller", caller, "remote", c.Request.RemoteAddr, "grants", deps.Grants != nil,
-					"fix", "pair the outpost so it holds its owner's rules (outpost pair)")
+				slog.Warn("ssh: refusing vouched caller: local rules store is not loaded. Restart the outpost. If this happens again, read its log.",
+					"caller", caller, "remote", c.Request.RemoteAddr, "grants", false)
+				c.String(http.StatusForbidden, "SSH caller cannot be verified because the local rules store is not loaded. Restart the outpost. If this happens again, read its log.")
+				return
 			}
 		}
 

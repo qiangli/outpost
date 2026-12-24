@@ -1190,10 +1190,9 @@ func TestAllowStreamlocalDest(t *testing.T) {
 	}
 }
 
-// A hub-vouched ssh caller the owner's local rules do not admit is refused
-// before the connection is upgraded; the owner keeps access; with no rule
-// copy the connection proceeds as before (no feature taken away) and the
-// gap is logged; an empty caller is refused (the hub always states one).
+// With an empty store only the paired owner reaches the WebSocket upgrade.
+// A missing store refuses even the owner. The plain GET deliberately omits
+// upgrade headers, so an admitted caller reaches the 426 response.
 func TestSSHVouchedCallerCheckedAgainstOwnerRules(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	do := func(grants *HostGrants, caller string) int {
@@ -1212,17 +1211,22 @@ func TestSSHVouchedCallerCheckedAgainstOwnerRules(t *testing.T) {
 		r.ServeHTTP(w, req)
 		return w.Code
 	}
-	grants := NewHostGrants("owner@example.test")
-	if code := do(grants, "stranger@example.test"); code != http.StatusForbidden {
-		t.Fatalf("stranger: status %d, want 403", code)
-	}
-	if code := do(grants, "owner@example.test"); code == http.StatusForbidden {
-		t.Fatal("the owner was refused")
-	}
-	if code := do(nil, "owner@example.test"); code == http.StatusForbidden {
-		t.Fatal("no rule copy must not take ssh away")
-	}
-	if code := do(grants, ""); code != http.StatusForbidden {
-		t.Fatalf("no stated caller: status %d, want 403 (the hub always states one)", code)
+	empty := NewHostGrants("owner@example.test")
+	for _, tc := range []struct {
+		name   string
+		store  *HostGrants
+		caller string
+		want   int
+	}{
+		{"missing store, owner", nil, "owner@example.test", http.StatusForbidden},
+		{"empty store, owner", empty, "owner@example.test", http.StatusUpgradeRequired},
+		{"empty store, stranger", empty, "stranger@example.test", http.StatusForbidden},
+		{"empty store, unnamed caller", empty, "", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := do(tc.store, tc.caller); got != tc.want {
+				t.Fatalf("status %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
