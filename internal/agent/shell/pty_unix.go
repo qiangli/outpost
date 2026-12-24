@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
+	"strconv"
 	"sync"
 	"syscall"
 
@@ -47,7 +49,7 @@ func (t *terminal) start(ctx context.Context, path string, args, env []string) e
 		t.killForeground(t.cmd.Process.Pid)
 		return killProcessGroup(t.cmd.Process.Pid)
 	}
-	err := t.cmd.Start()
+	err := startCommand(t.cmd)
 	if err == nil {
 		_ = t.closeSlave()
 	}
@@ -87,4 +89,43 @@ func killProcessGroup(pid int) error {
 		return os.ErrProcessDone
 	}
 	return err
+}
+
+// startCommand leaves the daemon's files open, including the PTY. Go maps
+// the intended streams to 0..2 during fork. Release ForkLock before Start
+// because Start takes that lock itself.
+func startCommand(cmd *exec.Cmd) error {
+	if err := protectDescriptors(); err != nil {
+		return err
+	}
+	return cmd.Start()
+}
+
+func protectDescriptors() error {
+	path := "/dev/fd"
+	if runtime.GOOS == "linux" {
+		path = "/proc/self/fd"
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	syscall.ForkLock.Lock()
+	defer syscall.ForkLock.Unlock()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		fd, err := strconv.Atoi(name)
+		if err != nil || fd <= 2 {
+			continue
+		}
+		// A concurrent close can invalidate a directory entry.
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil && !errors.Is(err, unix.EBADF) {
+			return os.NewSyscallError("fcntl(F_SETFD)", err)
+		}
+	}
+	return nil
 }

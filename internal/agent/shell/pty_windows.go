@@ -114,3 +114,6 @@ func terminateProcessTree(process *os.Process) error {
 	}
 	return errors.Join(err, directErr)
 }
+
+// os/exec uses a handle allowlist. ConPTY starts with handle inheritance disabled.
+func startCommand(cmd *exec.Cmd) error { return cmd.Start() }

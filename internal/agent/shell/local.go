@@ -45,7 +45,10 @@ func runLocal(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	configureCommand(cmd, len(args) > 0 && args[0] == "-c")
 	// A detached grandchild must not hold this request's output pipes forever.
 	cmd.WaitDelay = 2 * time.Second
-	return exitCodeFromError(cmd.Run())
+	if err := startCommand(cmd); err != nil {
+		return 1, err
+	}
+	return exitCodeFromError(cmd.Wait())
 }
 func exitCodeFromError(err error) (int, error) {
 	if err == nil {
