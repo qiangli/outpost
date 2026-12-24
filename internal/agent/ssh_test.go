@@ -244,12 +244,9 @@ func TestSSHHandlerShellGreets(t *testing.T) {
 			}
 		}
 	}()
-	// A cold Bashy start behind ConPTY takes seconds on Windows; the old
-	// in-process shell greeted instantly. Poll longer there.
-	deadline := time.Now().Add(2 * time.Second)
-	if runtime.GOOS == "windows" {
-		deadline = time.Now().Add(15 * time.Second)
-	}
+	// A cold start can take several seconds on any platform. Return as
+	// soon as the greeting arrives, with a bound for an unresponsive shell.
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		gotMu.Lock()
 		got := gotBuf.String()
