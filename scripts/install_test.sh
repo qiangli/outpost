@@ -221,6 +221,106 @@ expect_out 'Installed outpost v2.0.0.'
 [ "$(cat "$fixture/calls")" = "$install_call" ]
 [ -x "$fixture/other/outpost" ]
 
+# --- where the installer looks for other users' outposts ----------------------
+# On macOS /home belongs to the automounter and opening it can block for
+# minutes, so it is never searched there; on Linux it still is. The installer
+# under test is a copy with /home replaced by a fixture directory.
+mkdir -p "$fixture/homes/avery/.local/bin"
+fake_outpost "$fixture/homes/avery/.local/bin/outpost" 'outpost v1.0.0-rc.35 (1da616e, 2026-10-01)'
+real_installer=$installer
+installer=$fixture/install-homes.sh
+sed "s|/home/\*|$fixture/homes/*|g" "$real_installer" >"$installer"
+chmod +x "$installer"
+real_ls=$(command -v ls)
+cat >"$fixture/bin/ls" <<EOF
+#!/bin/sh
+case "\$1" in -ln) echo "-rwxr-xr-x 1 2000 2000 1 file" ;; *) exec "$real_ls" "\$@" ;; esac
+EOF
+cp "$fixture/checksums.txt" "$fixture/checksums.one"
+for system in Linux Darwin; do
+    cat >"$fixture/bin/uname" <<EOF
+#!/bin/sh
+case "\$1" in -s) echo $system ;; *) exec "$(PATH=/usr/bin:/bin command -v uname)" "\$@" ;; esac
+EOF
+    chmod +x "$fixture/bin/ls" "$fixture/bin/uname"
+    case $system in Linux) other=bashy-linux-$arch.tar.gz ;; Darwin) other=bashy-darwin-$arch.tar.gz ;; esac
+    [ "$other" = "$asset" ] || cp "$fixture/$asset" "$fixture/$other"
+    printf '%s  %s\n' "${checksum%% *}" "$other" >"$fixture/checksums.txt"
+    fresh
+    run_install || fail "install on $system failed"
+    if [ "$system" = Linux ]; then
+        expect_out "$fixture/homes/avery/.local/bin/outpost"
+    elif grep -qF "$fixture/homes" "$fixture/out"; then
+        fail 'the installer searched /home on macOS'
+    fi
+done
+rm -f "$fixture/bin/ls" "$fixture/bin/uname"
+cp "$fixture/checksums.one" "$fixture/checksums.txt"
+installer=$real_installer
+
+# --- Ctrl-C and TERM ----------------------------------------------------------
+# interrupted STEP SIGNAL: install over a running outpost and send the installer
+# SIGNAL from inside its own child process: the first ps (nothing changed yet)
+# or the product installer (the old outpost is already moved aside).
+cat >"$fixture/launch" <<'EOF'
+#!/bin/sh
+echo "$$" >"$FIXTURE/installer-pid"
+exec "$INSTALLER" "$@"
+EOF
+cat >"$fixture/interrupt" <<EOF
+#!/bin/sh
+cd "$fixture" || exit 1
+[ "\$(cat interrupt-at 2>/dev/null)" = "\$1" ] || exit 0
+rm -f interrupt-at
+kill -"\$(cat interrupt-with)" "\$(cat installer-pid)"
+EOF
+chmod +x "$fixture/launch" "$fixture/interrupt"
+for file in "$fixture/bin/ps" "$fixture/payload/bashy"; do
+    step=${file##*/}
+    { echo '#!/bin/sh'; echo "\"$fixture/interrupt\" $step"; sed 1d "$file"; } >"$file.new"
+    cat "$file.new" >"$file"
+    rm "$file.new"
+done
+tar -czf "$fixture/$asset" -C "$fixture/payload" bashy outpost bash sh bash.real sh.real
+checksum=$(if command -v sha256sum >/dev/null; then sha256sum "$fixture/$asset"; else shasum -a 256 "$fixture/$asset"; fi)
+printf '%s  %s\n' "${checksum%% *}" "$asset" >"$fixture/checksums.txt"
+interrupted() {
+    echo "$1" >"$fixture/interrupt-at"
+    echo "$2" >"$fixture/interrupt-with"
+    rc=0
+    INSTALLER=$real_installer
+    export INSTALLER
+    installer=$fixture/launch
+    run_install || rc=$?
+    installer=$real_installer
+    [ "$rc" = "$3" ] || fail "$2 during $1: exit $rc, expected $3"
+}
+old_outpost_kept() {
+    [ "$("$exe" version)" = "$old_line" ] || fail "$2 during $1: the old outpost is not in place"
+    [ ! -e "$exe.previous" ] || fail "$2 during $1: a moved-aside outpost was left behind"
+    [ "$(running)" = 1 ] || fail "$2 during $1: expected one running outpost, found $(running)"
+}
+for pair in TERM:143 INT:130; do
+    sig=${pair%:*}
+    # A shell started with the signal ignored (a background job) cannot trap it.
+    if (sh -c "kill -$sig \$\$"; exit $?) 2>/dev/null; then echo "install: $sig is ignored here, not tested" >&2; continue; fi
+    old_outpost start
+    old_pid=$(cat "$fixture/pids")
+    interrupted ps "$sig" "${pair#*:}"
+    old_outpost_kept ps "$sig"
+    kill -0 "$old_pid" 2>/dev/null || fail "$sig before the upgrade stopped the running outpost"
+    [ ! -s "$fixture/calls" ] || fail "$sig before the upgrade still ran the product installer"
+    expect_out 'Nothing was changed.'
+    old_outpost start
+    interrupted bashy "$sig" "${pair#*:}"
+    old_outpost_kept bashy "$sig"
+    expect_out 'The previous outpost a32ccba is back in place.'
+    # A first install cut off half-way does not claim that nothing changed.
+    fresh
+    interrupted bashy "$sig" "${pair#*:}"
+    expect_out 'The install is not complete.'
+done
+
 # --- checksum verification (fakes only; nothing is downloaded) --------------
 # A mismatch, a missing, duplicate or malformed entry, and a failed checksums
 # fetch all stop before the archive is extracted or the product installer runs,

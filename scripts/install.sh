@@ -57,7 +57,25 @@ download() {
     [ -s "$2" ] || die "downloaded $3 from $1 is empty (nothing was installed from it)." "Re-run the installer; if it stays empty, download the file yourself from https://github.com/$REPO/releases and check it before installing."
 }
 tmpdir=$(mktemp -d)
-trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
+# stage: checking (nothing changed yet), moved (the old outpost is set aside),
+# installing (first install), installed.
+stage=checking
+# interrupted STATUS: a signal ends the installer at once. The only thing it
+# still does is put back an outpost that was already moved aside.
+interrupted() {
+    trap : HUP INT TERM
+    case "$stage" in
+        checking) echo 'install: interrupted. Nothing was changed.' >&2 ;;
+        moved) echo 'install: interrupted.' >&2; put_back ;;
+        installing) echo 'install: interrupted. The install is not complete.' >&2 ;;
+        installed) echo "install: interrupted. The new outpost is installed, but it may not be running. Start it with: $(quote "$exe") start" >&2 ;;
+    esac
+    echo 'Fix: re-run the installer when you are ready.' >&2
+    exit "$1"
+}
+trap_signals() { trap 'interrupted 129' HUP; trap 'interrupted 130' INT; trap 'interrupted 143' TERM; }
+trap 'rm -rf "$tmpdir"' EXIT
+trap_signals
 # mirror_fetch PATH DEST: read <mirror>/PATH over http(s) or from a directory.
 case "$mirror" in
     '') mirror_fetch() { die 'no mirror configured.' 'Unset BASHY_RELEASE_BASE to use the public release, or pass --base-url with a mirror directory or URL.'; } ;;
@@ -83,6 +101,7 @@ if [ -z "$release" ] || [ "$release" = latest ]; then
 fi
 case "$release" in ''|*[!A-Za-z0-9._-]*) die "invalid release tag '$release' (nothing was installed)." "Use a release tag from https://github.com/$REPO/releases, for example: sh install.sh --version vX.Y.Z, then re-run." ;; esac
 asset="bashy-$os-$arch.tar.gz"
+echo "Downloading $asset for release $release. This can take a few minutes."
 base="https://github.com/$REPO/releases/download/$release"
 if [ -n "$mirror" ]; then
     mirror_fetch "$release/$asset" "$tmpdir/$asset"
@@ -198,7 +217,9 @@ report_other_users() {
         case "$args" in *--admin-addr[=\ ]*) port=${args##*--admin-addr[= ]}; port=${port%% *}; port=${port##*:} ;; esac
         printf '%s\t%s\t%s\t%s\n' "$uid" "$pid" "$port" "$path" >>"$others"
     done
-    for file in /home/*/.local/bin/outpost /Users/*/.local/bin/outpost; do
+    # On macOS /home belongs to the automounter: opening it can block for minutes.
+    if [ "$os" = darwin ]; then set -- /Users/*/.local/bin/outpost; else set -- /home/*/.local/bin/outpost; fi
+    for file in "$@"; do
         [ -f "$file" ] || continue
         uid=$(owner_uid "$file")
         if [ -z "$uid" ] || [ "$uid" = "$me_uid" ] || grep -qF -- "	$file" "$others"; then continue; fi
@@ -230,6 +251,11 @@ report_other_users || :
 # This user's outpost in INSTALL_DIR. The old binary is moved aside first, so
 # nothing can relaunch it while it is stopped and replaced; it comes back if the
 # install fails.
+put_back() {
+    mv -f -- "$exe.previous" "$exe"
+    if [ "$was_running" = 1 ]; then start_outpost || :; fi
+    echo "The previous outpost $old_version is back in place." >&2
+}
 old_version=
 was_running=0
 was_supervised=0
@@ -239,7 +265,11 @@ if [ -f "$exe" ]; then
     if [ -n "$supervisors" ]; then was_supervised=1; fi
     if is_running; then was_running=1; fi
     echo "Upgrading this user's outpost $old_version in $INSTALL_DIR."
+    # No signal between the move and the note that it happened.
+    trap '' HUP INT TERM
     mv -f -- "$exe" "$exe.previous"
+    stage=moved
+    trap_signals
     if [ "$was_running" = 1 ]; then
         echo 'Stopping the running outpost.'
         # The supervisor first: it stops its own daemon and monitor cleanly.
@@ -253,14 +283,15 @@ set -- self install --dir "$INSTALL_DIR"
 if [ "$scope" = --user ]; then
     set -- "$@" --service --user
 fi
+[ "$stage" = moved ] || stage=installing
 if ! "$tmpdir/bashy" "$@"; then
     if [ -n "$old_version" ]; then
-        mv -f -- "$exe.previous" "$exe"
-        if [ "$was_running" = 1 ]; then start_outpost || :; fi
-        echo "The install failed. The previous outpost $old_version is back in place." >&2
+        echo 'The install failed.' >&2
+        put_back
     fi
     exit 1
 fi
+stage=installed
 new_version=$(outpost_version "$exe")
 if [ ! -f "$exe" ] || [ "$new_version" != "$(outpost_version "$tmpdir/outpost")" ]; then
     echo "The installed outpost reports $new_version, not the release that was downloaded ($release)." >&2
