@@ -41,7 +41,7 @@ func TestPairedOwnerOperatesAppsThroughTunnelButShareeDoesNot(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = closeHandler() })
 	request := func(email, name string) int {
-		r := httptest.NewRequest(http.MethodPost, "/api/apps/registered", strings.NewReader(`{"name":"`+name+`","port":8080}`))
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:22749/api/apps/registered", strings.NewReader(`{"name":"`+name+`","port":8080}`))
 		r.RemoteAddr = "127.0.0.1:5555"
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-Forwarded-Prefix", "/matrix/h/paired/app/apps")
