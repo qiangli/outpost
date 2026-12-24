@@ -2,37 +2,59 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/qiangli/outpost/internal/agent/storeroute"
-	"github.com/qiangli/yoke/pkg/hostguard"
+	"github.com/qiangli/outpost/internal/agent/admincore"
 )
 
-// guards serveStoreRoute's listener: the same wrap it puts in front of the
-// s3-<peer> bucket router.
+// The store route as the daemon serves it, on its own listener.
 func TestStoreRouteGuard(t *testing.T) {
-	inner := storeroute.Handler(func(context.Context, string) (string, error) { return "", storeroute.ErrUnknownPeer })
-	g := hostguard.Wrap(hostguard.Options{}, inner)
-	call := func(method, host, origin string) int {
-		r := httptest.NewRequest(method, "http://127.0.0.1:31890/s3-peer/bucket/key", nil)
-		r.Host = host
-		if origin != "" {
-			r.Header.Set("Origin", origin)
+	var reached atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	defer backend.Close()
+	local := func() ([]admincore.MeshServiceView, error) {
+		return []admincore.MeshServiceView{{Name: "s3", Addr: strings.TrimPrefix(backend.URL, "http://")}}, nil
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); serveStoreRouteOn(ctx, ln, "self", local, nil, nil) }()
+	defer func() { stop(); <-done }()
+	for _, c := range []struct {
+		name, method, host, origin string
+		want                       int
+	}{
+		{"storage client", "PUT", "", "", 200},
+		{"download link", "GET", "", "", 200},
+		{"foreign name", "GET", "outside.example", "", 403},
+		{"other site", "POST", "", "https://outside.example", 403},
+	} {
+		before := reached.Load()
+		r, err := http.NewRequest(c.method, "http://"+ln.Addr().String()+"/s3-self/key", nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		w := httptest.NewRecorder()
-		g.ServeHTTP(w, r)
-		return w.Code
-	}
-	// own name, no Origin (s3 client): passes the guard, reaches the router
-	if got := call(http.MethodGet, "127.0.0.1:31890", ""); got == http.StatusForbidden {
-		t.Errorf("own-name s3 GET was refused by the guard (%d)", got)
-	}
-	if got := call(http.MethodGet, "evil.example:31890", ""); got != http.StatusForbidden {
-		t.Errorf("foreign host = %d, want 403", got)
-	}
-	if got := call(http.MethodPost, "127.0.0.1:31890", "https://evil.example"); got != http.StatusForbidden {
-		t.Errorf("foreign origin write = %d, want 403", got)
+		if c.host != "" {
+			r.Host = c.host
+		}
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != c.want || (reached.Load() != before) != (c.want == 200) {
+			t.Errorf("%s: %d, store reached %v", c.name, resp.StatusCode, reached.Load() != before)
+		}
 	}
 }

@@ -27,6 +27,12 @@ func serveStoreRoute(ctx context.Context, self string, local func() ([]admincore
 		slog.Warn("storeroute: listen failed", "err", err)
 		return nil
 	}
+	serveStoreRouteOn(ctx, ln, self, local, fwd, resolve)
+	return nil
+}
+
+// serveStoreRouteOn serves the store route on ln until ctx ends.
+func serveStoreRouteOn(ctx context.Context, ln net.Listener, self string, local func() ([]admincore.MeshServiceView, error), fwd *mesh.Forwarder, resolve func(string) ([]admincore.MeshResolvedPeer, error)) {
 	// Stand hostguard in front of the loopback s3 bucket router: it proxies to
 	// the local s3 backend with signed URLs passing through, so only a request
 	// made to this computer's own name, from no web page, may reach it. Local
@@ -34,7 +40,6 @@ func serveStoreRoute(ctx context.Context, self string, local func() ([]admincore
 	srv := &http.Server{Handler: hostguard.Wrap(hostguard.Options{}, storeRouteHandler(self, local, fwd, resolve)), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	_ = srv.Serve(ln)
-	return nil
 }
 
 func storeRouteHandler(self string, local func() ([]admincore.MeshServiceView, error), fwd *mesh.Forwarder, resolve func(string) ([]admincore.MeshResolvedPeer, error)) http.Handler {
