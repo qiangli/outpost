@@ -248,7 +248,7 @@ func New(deps Deps) (*Server, error) {
 			"bind", ln.Addr().String())
 	}
 	s.srv = &http.Server{
-		Handler:           eng,
+		Handler:           s.guard(eng),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil
