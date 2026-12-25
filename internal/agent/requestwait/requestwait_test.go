@@ -412,7 +412,7 @@ func failingWaiter(t *testing.T, kinds string, maxSleeps int, handle func(pass i
 	}))
 	defer srv.Close()
 	wtr := baseWaiter(srv.URL)
-	wtr.BackoffBase, wtr.BackoffCap = 0, 0 // the defaults: 1 s and 60 s
+	wtr.BackoffBase, wtr.BackoffCap, wtr.PollInterval = 0, 0, 0 // the defaults: 1 s, 60 s and 5 s
 	pass := 0
 	wtr.Drain = func(context.Context) error { pass++; return handle(pass) }
 	wtr.Runner = func(context.Context, string, ...string) error { others++; return nil }
@@ -435,7 +435,7 @@ func failingWaiter(t *testing.T, kinds string, maxSleeps int, handle func(pass i
 // other kinds of the same answer are handled all the same.
 func TestRequestWaitLastingHandlerErrorBacksOff(t *testing.T) {
 	sleeps, requests, others := failingWaiter(t, `"gateway","chat"`, 8, func(int) error { return errors.New("no access") })
-	want := []time.Duration{1, 2, 4, 8, 16, 32, 60, 60}
+	want := []time.Duration{1, 2, 4, 5, 5, 5, 5, 5}
 	for i := range want {
 		want[i] *= time.Second
 	}
@@ -471,5 +471,27 @@ func TestRequestWaitUnknownKinds(t *testing.T) {
 	}
 	if sleeps, requests, others := failingWaiter(t, `"later","chat"`, 3, ok); len(sleeps) != 0 || requests != 50 || others < 49 {
 		t.Errorf("known kind beside an unknown one: sleeps %v, %d requests, %d handled; want no sleep and each handled", sleeps, requests, others)
+	}
+}
+
+// A gateway request that fails for good keeps the hub answering at once. Chat
+// and today, also those that come later, are handled within the poll interval.
+func TestRequestWaitGatewayErrorDoesNotHoldBackTheOthers(t *testing.T) {
+	sleeps, requests, others := failingWaiter(t, `"gateway","chat"`, 12, func(int) error { return errors.New("refused") })
+	for _, d := range sleeps {
+		if d <= 0 || d > 5*time.Second {
+			t.Errorf("chat waits %s for a gateway error; want a pause of at most 5s", d)
+		}
+	}
+	if others != requests {
+		t.Errorf("chat handled in %d of %d passes", others, requests)
+	}
+}
+
+// The failed drain is owed, the hub has only chat pending: chat runs first.
+func TestRequestWaitOwedDrainDoesNotSkipChat(t *testing.T) {
+	sleeps, requests, others := failingWaiter(t, `"chat"`, 6, func(int) error { return errors.New("refused") })
+	if others != requests || others == 0 {
+		t.Errorf("chat handled in %d of %d passes (sleeps %v)", others, requests, sleeps)
 	}
 }

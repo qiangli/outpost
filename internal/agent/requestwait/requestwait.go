@@ -195,33 +195,13 @@ func (w *Waiter) Run(ctx context.Context) error {
 			if resp.Cursor != "" {
 				cursor = resp.Cursor
 			}
-			if redrain && !slices.Contains(resp.Kinds, "gateway") {
-				err := w.Drain(ctx)
-				if errors.Is(err, weave.ErrHubLacksRequestWait) {
-					w.logf("requestwait: hub does not support request wait; keeping legacy behaviour")
-					return nil
-				}
-				if err != nil {
-					w.logf("requestwait: finish earlier requests: %v", err)
-					if !w.sleep(ctx, nextBackoff()) {
-						return nil
-					}
-					continue
-				}
-				redrain = false
-			}
-			if !resp.Pending {
-				resetBackoff()
-				if !longPoll {
-					if !w.sleep(ctx, w.PollInterval) {
-						return nil
-					}
-				}
-				continue
+			kinds := resp.Kinds
+			if redrain && !slices.Contains(kinds, "gateway") {
+				kinds = append(slices.Clone(kinds), "gateway")
 			}
 			// Handle kinds in order given.
 			stopped, failed, handled := false, false, false
-			for _, k := range resp.Kinds {
+			for _, k := range kinds {
 				var herr error
 				switch k {
 				case "gateway":
@@ -234,7 +214,7 @@ func (w *Waiter) Run(ctx context.Context) error {
 				default:
 					continue
 				}
-				handled = true
+				handled = handled || slices.Contains(resp.Kinds, k)
 				if errors.Is(herr, weave.ErrHubLacksRequestWait) {
 					if !logged404 {
 						w.logf("requestwait: hub does not support request wait; keeping legacy behaviour")
@@ -251,18 +231,27 @@ func (w *Waiter) Run(ctx context.Context) error {
 			if stopped {
 				return nil
 			}
-			if !handled {
+			if !handled && resp.Pending {
 				w.logf("requestwait: this outpost knows none of the pending kinds %q; a newer one does (`bashy outpost upgrade --direct`)", resp.Kinds)
 			}
-			if failed || !handled {
+			if failed || !handled && resp.Pending {
 				// The work is still there, so the hub would answer at once.
-				if !w.sleep(ctx, nextBackoff()) {
+				pause := nextBackoff()
+				if redrain {
+					// One gateway request that keeps failing must not hold
+					// back chat, today and the requests that come after it.
+					pause = min(pause, w.PollInterval)
+				}
+				if !w.sleep(ctx, pause) {
 					return nil
 				}
 				continue
 			}
-			// Wait again at once.
 			resetBackoff()
+			if !resp.Pending && !longPoll && !w.sleep(ctx, w.PollInterval) {
+				return nil
+			}
+			// Wait again at once.
 			continue
 		case http.StatusNotFound:
 			if !logged404 {
