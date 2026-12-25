@@ -26,3 +26,5 @@ Wanted:
 Added after the live check: a cancel is queued for the same machine that does not collect, so a waiting request cannot be cancelled either. Wanted:
 
 4. Cancelling a request that no machine has collected takes effect on the hub at once, and it can never run afterwards. (The hub half is hosted work; the outpost must refuse a request cancelled before it was collected.)
+
+State 2026-12-24: fixed in private commits, not pushed, not released; it ships with the next release the owner calls. Left: rebase on current heads and bump the yoke pin; run the four end-to-end scenarios again (the last two changes, one bad request blocks no other and old claims expire, have package tests only); release the hub first, then outpost and bashy; then check that the two live test requests never ran. Follow-ups: 81981f45e4a7, 92320f91b94c.
