@@ -495,3 +495,17 @@ func TestRequestWaitOwedDrainDoesNotSkipChat(t *testing.T) {
 		t.Errorf("chat handled in %d of %d passes (sleeps %v)", others, requests, sleeps)
 	}
 }
+
+func TestAttachedTodayStopsWithDaemon(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	err := runAttachedToday(ctx, func(ctx context.Context) error {
+		calls++
+		cancel()
+		return errors.New("offline")
+	})
+	if calls != 1 || err != nil {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}
