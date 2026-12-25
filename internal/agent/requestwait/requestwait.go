@@ -379,3 +379,28 @@ func (w *Waiter) clearAlive() {
 		_ = os.Remove(w.AliveFile)
 	}
 }
+
+// RunAttachedToday polls only the attachment's owner-chat endpoint. It
+// never invokes the command runner or changes primary waiter health.
+func RunAttachedToday(ctx context.Context, endpoint, token, host string) error {
+	return runAttachedToday(ctx, func(ctx context.Context) error {
+		return weave.DrainAttachedToday(ctx, endpoint, token, host)
+	})
+}
+
+func runAttachedToday(ctx context.Context, drain DrainFunc) error {
+	delay := time.Second
+	for ctx.Err() == nil {
+		if drain(ctx) != nil {
+			delay = min(2*delay, time.Minute)
+		} else {
+			delay = time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
+	return nil
+}

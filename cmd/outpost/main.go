@@ -1089,6 +1089,16 @@ func startCmd() *cobra.Command {
 				}
 				g.Go(func() error { return waiter.Run(gctx) })
 			}
+			for _, a := range fc.Attachments {
+				host := a.Host
+				if host == "" && a.Tunnel != nil {
+					host = a.Tunnel.AgentName
+				}
+				if host == "" || a.Endpoint == "" || a.Token == "" {
+					continue
+				}
+				g.Go(func() error { return requestwait.RunAttachedToday(gctx, a.Endpoint, a.Token, host) })
+			}
 			// The cloud-side require_login gate judges the caller against
 			// the host-grant copy the legacy pairing and each attachment
 			// serve; until one arrives it admits the paired owner only.
