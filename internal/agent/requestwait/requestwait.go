@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,10 +35,8 @@ type Waiter struct {
 
 	Drain  DrainFunc
 	Runner RunnerFunc
-	// SatelliteAttached reports whether a satellite attachment is active.
-	SatelliteAttached func() bool
 	// AliveFile, when set, is touched after every healthy hub answer and
-	// removed while paused or stopped. Scheduled minute jobs skip their idle
+	// removed when stopped. Scheduled minute jobs skip their idle
 	// render while it is fresh (Sprint 863 N4); a stale file brings them back.
 	AliveFile string
 
@@ -46,7 +45,6 @@ type Waiter struct {
 
 	WaitTimeoutSec int           // long-poll timeout sent to hub (default 25)
 	PollInterval   time.Duration // fallback poll interval (default 5s)
-	CheckInterval  time.Duration // satellite pause check (default 500ms)
 	BackoffBase    time.Duration // default 1s
 	BackoffCap     time.Duration // default 60s
 	Limit          int           // drain limit (default 20)
@@ -86,9 +84,6 @@ func (w *Waiter) defaults() {
 	}
 	if w.PollInterval <= 0 {
 		w.PollInterval = 5 * time.Second
-	}
-	if w.CheckInterval <= 0 {
-		w.CheckInterval = 500 * time.Millisecond
 	}
 	if w.BackoffBase <= 0 {
 		w.BackoffBase = time.Second
@@ -146,6 +141,10 @@ func (w *Waiter) Run(ctx context.Context) error {
 	logged404 := false
 	longPoll := true
 	timeoutStreak := 0
+	// The hub counts a request it saw acknowledged as taken and does not report
+	// it again. So a failed drain, and one an earlier process left unfinished,
+	// is repeated without waiting for the hub to ask.
+	redrain := true
 
 	resetBackoff := func() { backoff = w.BackoffBase }
 	nextBackoff := func() time.Duration {
@@ -163,19 +162,8 @@ func (w *Waiter) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		// Pause while satellite attached.
-		for w.SatelliteAttached != nil && w.SatelliteAttached() {
-			w.clearAlive()
-			if !w.sleep(ctx, w.CheckInterval) {
-				return nil
-			}
-			if ctx.Err() != nil {
-				return nil
-			}
-		}
-
 		timeoutSec := 0
-		if longPoll {
+		if longPoll && !redrain {
 			timeoutSec = w.WaitTimeoutSec
 		}
 		status, retryAfter, resp, err := w.doWait(ctx, cursor, timeoutSec)
@@ -207,6 +195,21 @@ func (w *Waiter) Run(ctx context.Context) error {
 			if resp.Cursor != "" {
 				cursor = resp.Cursor
 			}
+			if redrain && !slices.Contains(resp.Kinds, "gateway") {
+				err := w.Drain(ctx)
+				if errors.Is(err, weave.ErrHubLacksRequestWait) {
+					w.logf("requestwait: hub does not support request wait; keeping legacy behaviour")
+					return nil
+				}
+				if err != nil {
+					w.logf("requestwait: finish earlier requests: %v", err)
+					if !w.sleep(ctx, nextBackoff()) {
+						return nil
+					}
+					continue
+				}
+				redrain = false
+			}
 			if !resp.Pending {
 				resetBackoff()
 				if !longPoll {
@@ -223,6 +226,7 @@ func (w *Waiter) Run(ctx context.Context) error {
 				switch k {
 				case "gateway":
 					herr = w.Drain(ctx)
+					redrain = herr != nil
 				case "chat":
 					herr = w.Runner(ctx, "bashy", "inbox", "--json")
 				case "today":

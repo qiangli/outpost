@@ -47,8 +47,8 @@ func baseWaiter(url string) *Waiter {
 		Drain:  func(ctx context.Context) error { return nil },
 		Runner: func(ctx context.Context, name string, args ...string) error { return nil },
 		Sleep:  noSleep, Jitter: func(d time.Duration) time.Duration { return 0 },
-		PollInterval: time.Millisecond, CheckInterval: time.Millisecond,
-		BackoffBase: time.Millisecond, BackoffCap: 10 * time.Millisecond,
+		PollInterval: time.Millisecond,
+		BackoffBase:  time.Millisecond, BackoffCap: 10 * time.Millisecond,
 	}
 }
 
@@ -89,8 +89,9 @@ func TestRequestWaitPendingFalseLoopsWithoutFetch(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("did not stop on cancel")
 	}
-	if drains.Load() != 0 || runs.Load() != 0 {
-		t.Fatalf("drain=%d run=%d want 0", drains.Load(), runs.Load())
+	// One drain at the start finishes what an earlier process left; no more.
+	if drains.Load() != 1 || runs.Load() != 0 {
+		t.Fatalf("drain=%d run=%d want 1 and 0", drains.Load(), runs.Load())
 	}
 	if reqs.Load() < 5 {
 		t.Fatalf("reqs %d want >=5", reqs.Load())
@@ -275,65 +276,67 @@ func TestRequestWait401BacksOffWithoutTightLoop(t *testing.T) {
 	}
 }
 
-func TestRequestWaitSatellitePausesAndDetachResumes(t *testing.T) {
-	var reqs atomic.Int32
-	var attached atomic.Bool
-	attached.Store(true)
+// A machine attached to a satellite keeps its hub pairing, and the hub queues
+// approvals, chat and refreshes for it there. Nothing else collects them with
+// default settings, so attached or not, the waiter does, and says it is alive.
+func TestRequestWaitCollectsWhileSatelliteAttached(t *testing.T) {
+	var reqs, drains, runs atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqs.Add(1)
+		if reqs.Add(1) == 1 {
+			fmt.Fprint(w, `{"pending":true,"kinds":["gateway","chat","today"],"cursor":"c1"}`)
+			return
+		}
+		cancel()
 		fmt.Fprint(w, `{"pending":false,"cursor":"c1"}`)
 	}))
 	defer srv.Close()
 	wtr := baseWaiter(srv.URL)
-	wtr.SatelliteAttached = func() bool { return attached.Load() }
-	wtr.Sleep = func(c context.Context, d time.Duration) bool {
-		// Fast-forward: after some checks, detach.
-		if attached.Load() {
-			attached.Store(false)
-		}
-		select {
-		case <-c.Done():
-			return false
-		default:
-			return true
-		}
+	wtr.AliveFile = filepath.Join(t.TempDir(), "alive")
+	alive := false
+	wtr.Drain = func(context.Context) error {
+		drains.Add(1)
+		_, err := os.Stat(wtr.AliveFile)
+		alive = err == nil
+		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = wtr.Run(ctx); close(done) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for reqs.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if reqs.Load() == 0 {
-		t.Fatal("did not resume after detach")
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("did not stop")
+	wtr.Runner = func(context.Context, string, ...string) error { runs.Add(1); return nil }
+	pauses := 0
+	wtr.Sleep = func(context.Context, time.Duration) bool { pauses++; return pauses < 50 }
+	_ = wtr.Run(ctx)
+	if drains.Load() == 0 || runs.Load() != 2 || !alive {
+		t.Fatalf("drains=%d other kinds=%d alive=%v, want at least 1, 2 and true", drains.Load(), runs.Load(), alive)
 	}
 }
 
-func TestRequestWaitSatelliteAttachedMakesNoRequests(t *testing.T) {
-	var reqs atomic.Int32
+// The hub kept the machine's acknowledgement but the answer was lost: the drain
+// fails and the hub has nothing pending any more. The waiter still drains again.
+func TestRequestWaitFailedDrainIsRepeatedWithoutPending(t *testing.T) {
+	var reqs, drains atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqs.Add(1)
+		if reqs.Add(1) == 1 {
+			fmt.Fprint(w, `{"pending":true,"kinds":["gateway"],"cursor":"c1"}`)
+			return
+		}
+		if reqs.Load() == 5 {
+			cancel()
+		}
 		fmt.Fprint(w, `{"pending":false,"cursor":"c1"}`)
 	}))
 	defer srv.Close()
 	wtr := baseWaiter(srv.URL)
-	wtr.SatelliteAttached = func() bool { return true }
-	ctx, cancel := context.WithCancel(context.Background())
-	wtr.Sleep = func(c context.Context, d time.Duration) bool {
-		// cancel on second pause check
-		cancel()
-		return false
+	wtr.Drain = func(context.Context) error {
+		if drains.Add(1) == 1 {
+			return errors.New("connection reset")
+		}
+		return nil
 	}
 	_ = wtr.Run(ctx)
-	if reqs.Load() != 0 {
-		t.Fatalf("reqs %d want 0 while attached", reqs.Load())
+	if drains.Load() != 2 {
+		t.Fatalf("drains = %d, want the failed one and its repeat", drains.Load())
 	}
 }
 
