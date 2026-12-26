@@ -23,7 +23,7 @@ require (
 	github.com/multiformats/go-multiaddr v0.16.0
 	github.com/pkg/sftp v1.13.13
 	github.com/qiangli/coreutils v0.0.0-20261225064100-1df64ee8fb6d
-	github.com/qiangli/yoke v0.0.0-20261226103136-1232e70f030f
+	github.com/qiangli/yoke v0.0.0-20261226111404-bb32e7c23db0
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/samber/lo v1.53.0
@@ -288,7 +288,7 @@ require (
 	github.com/qiangli/bonsai v0.0.0-20261123172747-32d78887eb27 // indirect
 	github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be // indirect
 	github.com/qiangli/yamux v0.2.1-0.20261121101804-2fc3d8a5d2f2 // indirect
-	github.com/qiangli/yoke/pkg/core v0.0.0-20261226103136-1232e70f030f // indirect
+	github.com/qiangli/yoke/pkg/core v0.0.0-20261226111404-bb32e7c23db0 // indirect
 	github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261225103646-c03caf687483 // indirect
 	github.com/qiangli/yoke/pkg/provider v0.0.0-20261225103646-c03caf687483 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
@@ -408,15 +408,15 @@ replace github.com/ollama/ollama => github.com/qiangli/ollama v0.0.0-20261010173
 
 replace go.podman.io/podman/v6 => github.com/qiangli/podman/v6 v6.0.0-20261009064533-4a9784029284
 
-replace github.com/qiangli/yoke/pkg/llmgw => github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261226103136-1232e70f030f
+replace github.com/qiangli/yoke/pkg/llmgw => github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261226111404-bb32e7c23db0
 
-replace github.com/qiangli/yoke/pkg/oci => github.com/qiangli/yoke/pkg/oci v0.0.0-20261226103136-1232e70f030f
+replace github.com/qiangli/yoke/pkg/oci => github.com/qiangli/yoke/pkg/oci v0.0.0-20261226111404-bb32e7c23db0
 
 replace modernc.org/sqlite => github.com/qiangli/sqlite v1.50.2-0.20261018085128-5fb52bf328cb
 
-replace github.com/qiangli/yoke/pkg/provider => github.com/qiangli/yoke/pkg/provider v0.0.0-20261226103136-1232e70f030f
+replace github.com/qiangli/yoke/pkg/provider => github.com/qiangli/yoke/pkg/provider v0.0.0-20261226111404-bb32e7c23db0
 
-replace github.com/go-git/go-billy/v5 => github.com/qiangli/yoke/external/go-billy v0.0.0-20261226103136-1232e70f030f
+replace github.com/go-git/go-billy/v5 => github.com/qiangli/yoke/external/go-billy v0.0.0-20261226111404-bb32e7c23db0
 
 replace github.com/libp2p/go-yamux/v5 => github.com/qiangli/yamux/v5 v5.0.1-0.20261121101804-2fc3d8a5d2f2
 
