@@ -512,6 +512,12 @@ const (
 // anything runs, so a remote command never works on part of it.
 func readExecStdin(in *os.File, notice io.Writer, max int64, after time.Duration) ([]byte, error) {
 	fi, err := in.Stat()
+	if err == nil && fi.Mode()&os.ModeSocket != 0 {
+		// The caller may hold a socket open without ever writing to it, so
+		// reading could wait forever and refusing would break plain commands.
+		fmt.Fprintln(notice, "outpost ssh exec: input from a socket is not sent; use a pipe or a file for input, or pass -n for none")
+		return nil, nil
+	}
 	if err != nil || !(fi.Mode().IsRegular() || fi.Mode()&os.ModeNamedPipe != 0) {
 		return nil, nil // closed input or a device: nothing was piped
 	}
