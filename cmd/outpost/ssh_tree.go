@@ -15,8 +15,10 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -447,6 +449,7 @@ func sshExecCmd() *cobra.Command {
 		timeoutFlag time.Duration
 		jsonOut     bool
 		jumpFlag    string
+		noStdin     bool
 	)
 	cmd := &cobra.Command{
 		Use:   "exec <name> -- <command> [args...]",
@@ -466,13 +469,24 @@ LAN-direct targets reuse the cached peer ticket and do NOT require
 re-elevation — once seeded with the first 'outpost connect', exec works
 without further interaction until the peer ticket expires.
 
+Input from a pipe or a file is passed to <command>, as ssh does. It is
+read to its end before the command starts. In a loop that reads its own
+input, or when the input never ends, pass -n (as with ssh).
+
 --jump <alias> overrides the target's persisted Via for this one
 call (analogous to ssh's -J).`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			cmdLine := strings.Join(args[1:], " ")
-			return runSSHExec(cmd.Context(), name, cmdLine, jumpFlag, timeoutFlag, jsonOut)
+			var stdin []byte
+			if !noStdin {
+				var err error
+				if stdin, err = readExecStdin(os.Stdin, os.Stderr, execStdinMax, execStdinNotice); err != nil {
+					return err
+				}
+			}
+			return runSSHExec(cmd.Context(), name, cmdLine, jumpFlag, timeoutFlag, jsonOut, stdin)
 		},
 	}
 	cmd.Flags().DurationVar(&timeoutFlag, "timeout", 60*time.Second,
@@ -481,7 +495,38 @@ call (analogous to ssh's -J).`,
 		"Emit the full result envelope as JSON instead of writing stdout/stderr through")
 	cmd.Flags().StringVar(&jumpFlag, "jump", "",
 		"ProxyJump alias for this call (overrides the target's persisted --via)")
+	cmd.Flags().BoolVarP(&noStdin, "no-stdin", "n", false,
+		"Do not read input; the remote command gets none (like ssh -n)")
 	return cmd
+}
+
+const (
+	// execStdinMax bounds input held in memory: exec sends it in one call.
+	execStdinMax = 16 << 20
+	// execStdinNotice is how long input may stay open before we say what we wait for.
+	execStdinNotice = 3 * time.Second
+)
+
+// readExecStdin returns the input to forward: all of a pipe or a file, and
+// nothing for a terminal or /dev/null. Input over max is refused before
+// anything runs, so a remote command never works on part of it.
+func readExecStdin(in *os.File, notice io.Writer, max int64, after time.Duration) ([]byte, error) {
+	fi, err := in.Stat()
+	if err != nil || !(fi.Mode().IsRegular() || fi.Mode()&os.ModeNamedPipe != 0) {
+		return nil, nil // closed input or a device: nothing was piped
+	}
+	t := time.AfterFunc(after, func() {
+		fmt.Fprintln(notice, "outpost ssh exec: waiting for the piped input to end; pass -n to run without input")
+	})
+	defer t.Stop()
+	data, err := io.ReadAll(io.LimitReader(in, max+1))
+	if err != nil {
+		return nil, fmt.Errorf("read input: %w; pass -n to run without input", err)
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("input is larger than %d MiB, nothing was run; copy it first with `outpost ssh sftp put`, then run the command on the copy", max>>20)
+	}
+	return data, nil
 }
 
 type sshExecResult struct {
@@ -492,7 +537,7 @@ type sshExecResult struct {
 	StderrTruncated bool   `json:"stderr_truncated,omitempty"`
 }
 
-func runSSHExec(ctx context.Context, name, command, jump string, timeout time.Duration, jsonOut bool) error {
+func runSSHExec(ctx context.Context, name, command, jump string, timeout time.Duration, jsonOut bool, stdin []byte) error {
 	session, err := dialMCP(ctx)
 	if err != nil {
 		return err
@@ -506,6 +551,9 @@ func runSSHExec(ctx context.Context, name, command, jump string, timeout time.Du
 	}
 	if jump != "" {
 		args["jump"] = jump
+	}
+	if len(stdin) > 0 {
+		args["stdin_b64"] = base64.StdEncoding.EncodeToString(stdin)
 	}
 	if err := session.callTool(ctx, "outpost_ssh_exec", args, &res); err != nil {
 		return err
