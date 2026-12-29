@@ -396,23 +396,6 @@ WantedBy=default.target
 // park the daemon under a running supervisor, so they are not fought.
 const windowsRestartTrigger = "(New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1))"
 
-// renderWindowsLogonTask is the per-user Task Scheduler registration (no admin):
-// runs `<self> supervisord` at the user's interactive logon.
-//
-// LogonType is `Interactive`, NOT `InteractiveToken`: the latter is the COM
-// API / Task Scheduler XML spelling, but the New-ScheduledTaskPrincipal cmdlet
-// enum only accepts None/Password/S4U/Interactive/Group/ServiceAccount/
-// InteractiveOrPassword. `Interactive` maps to the same
-// TASK_LOGON_INTERACTIVE_TOKEN — run only while the user is logged on.
-func renderWindowsLogonTask(self, userID string) string {
-	return fmt.Sprintf(
-		"$ErrorActionPreference = 'Stop'; $a = New-ScheduledTaskAction -Execute '%s' -Argument 'supervisord'; "+
-			"$t = @((New-ScheduledTaskTrigger -AtLogOn -User '%s'), "+windowsRestartTrigger+"); "+
-			"$p = New-ScheduledTaskPrincipal -UserId '%s' -LogonType Interactive -RunLevel Limited; "+
-			"Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Principal $p -Force",
-		psString(self), psString(userID), psString(userID), windowsTask)
-}
-
 // renderWindowsUserLogonTask registers a per-user task under the selected name.
 func renderWindowsUserLogonTask(self, userID, taskName string) string {
 	return fmt.Sprintf(

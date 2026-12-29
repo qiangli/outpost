@@ -11,6 +11,7 @@ type fakeWindowsTasks struct {
 	tasks           map[string]windowsTaskState
 	calls           []string
 	inspectError    string
+	failAction      string
 	programs        map[string]string
 	runningPrograms map[string]string
 }
@@ -24,6 +25,9 @@ func (f *fakeWindowsTasks) inspect(n string) (windowsTaskState, error) {
 }
 func (f *fakeWindowsTasks) create(n, s, u, e string) error {
 	f.calls = append(f.calls, "create "+n)
+	if f.failAction == "create" {
+		return errors.New("create failed")
+	}
 	v := f.tasks[n]
 	v.Exists = true
 	v.SID = s
@@ -37,6 +41,9 @@ func (f *fakeWindowsTasks) create(n, s, u, e string) error {
 }
 func (f *fakeWindowsTasks) start(n, s string) error {
 	f.calls = append(f.calls, "start "+n)
+	if f.failAction == "start" {
+		return errors.New("start failed")
+	}
 	v := f.tasks[n]
 	v.Running = true
 	f.tasks[n] = v
@@ -194,5 +201,31 @@ func TestWindowsUserTaskActionsSelectOwnedRegistration(t *testing.T) {
 				t.Fatalf("%s changed another user's task", action)
 			}
 		}
+	}
+}
+
+func TestWindowsUserStopReportsOtherRunning(t *testing.T) {
+	const sid = "S-1-5-21-1001"
+	own, _ := windowsUserTaskName(sid)
+	f := &fakeWindowsTasks{tasks: map[string]windowsTaskState{windowsTask: {Exists: true, SID: sid, Interactive: true, Running: true}, own: {Exists: true, SID: sid, Interactive: true, Running: true}}}
+	_, notice, _, err := actOnWindowsUserTask(f, sid, "stop", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notice, "still running") || !strings.Contains(notice, "outpost service uninstall --user --task-name "+own) {
+		t.Fatalf("notice: %q", notice)
+	}
+}
+
+func TestWindowsUserInstallFailureAfterStopReportsRecovery(t *testing.T) {
+	const sid = "S-1-5-21-1001"
+	for _, action := range []string{"create", "start"} {
+		t.Run(action, func(t *testing.T) {
+			f := &fakeWindowsTasks{tasks: map[string]windowsTaskState{windowsTask: {Exists: true, SID: sid, Interactive: true, Running: true}}, failAction: action}
+			_, err := installWindowsUserTask(f, sid, "user", "new.exe")
+			if err == nil || !strings.Contains(err.Error(), "stopped") || !strings.Contains(err.Error(), "outpost service install --user") {
+				t.Fatalf("error: %v", err)
+			}
+		})
 	}
 }

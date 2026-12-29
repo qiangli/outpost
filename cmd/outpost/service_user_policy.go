@@ -70,6 +70,13 @@ func installWindowsUserTaskWithPreflight(tasks windowsUserTasks, sid, user, exe 
 		return notice, err
 	}
 	own, _ := windowsUserTaskName(sid)
+	stopped := false
+	recovery := func(err error) error {
+		if err != nil && stopped {
+			return fmt.Errorf("%w; a running service was stopped and is stopped now; fix the cause and run outpost service install --user to start it again", err)
+		}
+		return err
+	}
 	err = preflight(func() error {
 		for _, candidate := range []string{windowsTask, own} {
 			state, err := tasks.inspect(candidate)
@@ -84,18 +91,22 @@ func installWindowsUserTaskWithPreflight(tasks windowsUserTasks, sid, user, exe 
 				if err := tasks.stop(candidate, sid); err != nil {
 					return err
 				}
+				stopped = true
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return notice, err
+		return notice, recovery(err)
 	}
 	if err = tasks.create(name, sid, user, exe); err != nil {
-		return notice, err
+		return notice, recovery(err)
 	}
 	err = tasks.start(name, sid)
-	return notice, err
+	if err != nil {
+		err = fmt.Errorf("task registered but not started; start it with outpost service start: %w", err)
+	}
+	return notice, recovery(err)
 }
 
 func startWindowsUserTask(tasks windowsUserTasks, sid, name string) error {
@@ -131,6 +142,17 @@ func actOnWindowsUserTask(tasks windowsUserTasks, sid, action, explicit string) 
 	case "start":
 		err = startWindowsUserTask(tasks, sid, name)
 	case "stop":
+		if name == windowsTask {
+			own, _ := windowsUserTaskName(sid)
+			other, e := tasks.inspect(own)
+			if e != nil {
+				err = e
+				return
+			}
+			if other.Exists && other.Interactive && strings.EqualFold(other.SID, sid) && other.Running {
+				notice = fmt.Sprintf("Your second registration %q is still running. Remove it with: outpost service uninstall --user --task-name %s", own, own)
+			}
+		}
 		err = tasks.stop(name, sid)
 	case "status":
 		state, err = tasks.inspect(name)
