@@ -5,12 +5,28 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/spf13/cobra"
 	"os/user"
 	"strings"
+	"time"
+
+	"github.com/qiangli/outpost/internal/agent/postinstall"
+	"github.com/spf13/cobra"
 )
 
 type schedulerTasks struct{}
+
+type trackedUserTasks struct {
+	windowsUserTasks
+	stopped bool
+}
+
+func (t *trackedUserTasks) stop(name, sid string) error {
+	if err := t.windowsUserTasks.stop(name, sid); err != nil {
+		return err
+	}
+	t.stopped = true
+	return nil
+}
 
 func psRun(script string) ([]byte, error) {
 	out, err := serviceCommand(psExe, "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput()
@@ -66,7 +82,7 @@ func currentWindowsSID() (string, error) {
 }
 func installWindowsPerUser(opts installOpts, self, current, account string) error {
 	if !sameOSUser(account, current) {
-		return fmt.Errorf("per-user service must run as the current user %q", current)
+		return runAsDeniedError(account, current, postinstall.ShellCommand("windows", serviceInstallRetry(self, opts)))
 	}
 	sid, err := currentWindowsSID()
 	if err != nil {
@@ -81,15 +97,43 @@ func installWindowsPerUser(opts installOpts, self, current, account string) erro
 		fmt.Println(renderWindowsUserLogonTask(self, account, name))
 		return nil
 	}
-	notice, err := installWindowsUserTask(schedulerTasks{}, sid, account, self)
+	tasks := &trackedUserTasks{windowsUserTasks: schedulerTasks{}}
+	notice, err := installWindowsUserTaskWithPreflight(tasks, sid, account, self, func(stop func() error) error {
+		var stopErr error
+		err := reconcileServiceRegistration(opts, daemonRunning, func(installOpts) {
+			stopErr = stop()
+			if stopErr == nil && tasks.stopped {
+				stopErr = stopOwnWindowsDaemon(self, sid)
+			}
+		}, time.Sleep)
+		if stopErr != nil {
+			return stopErr
+		}
+		return err
+	})
 	if notice != "" {
 		fmt.Println(notice)
 	}
 	if err != nil {
+		if accessDenied(err.Error()) {
+			return fmt.Errorf("access denied: your Windows service could not be registered or started: %w", err)
+		}
 		return err
 	}
 	fmt.Println("registered your Task Scheduler service")
 	return nil
+}
+
+// The pid file is normally per user, but may be redirected. Check its process
+// owner before invoking stop so a redirected file cannot stop another account.
+func stopOwnWindowsDaemon(self, sid string) error {
+	path, err := pidFilePath()
+	if err != nil {
+		return err
+	}
+	script := fmt.Sprintf(`$ErrorActionPreference='Stop'; $p='%s'; if (Test-Path -LiteralPath $p) { $id=0; if (-not [int]::TryParse((Get-Content -LiteralPath $p -Raw).Trim(), [ref]$id)) { throw 'invalid daemon pid' }; $proc=Get-CimInstance Win32_Process -Filter "ProcessId=$id"; if ($proc) { $owner=Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid; if ($owner.Sid -ne '%s') { throw 'daemon belongs to another user' }; & '%s' stop; if ($LASTEXITCODE -ne 0) { throw 'daemon stop failed' } } }`, psString(path), psString(sid), psString(self))
+	_, err = psRun(script)
+	return err
 }
 func windowsUserAction(action, explicit string) error {
 	sid, err := currentWindowsSID()

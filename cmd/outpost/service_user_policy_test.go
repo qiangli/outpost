@@ -4,12 +4,15 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeWindowsTasks struct {
-	tasks        map[string]windowsTaskState
-	calls        []string
-	inspectError string
+	tasks           map[string]windowsTaskState
+	calls           []string
+	inspectError    string
+	programs        map[string]string
+	runningPrograms map[string]string
 }
 
 func (f *fakeWindowsTasks) inspect(n string) (windowsTaskState, error) {
@@ -26,13 +29,31 @@ func (f *fakeWindowsTasks) create(n, s, u, e string) error {
 	v.SID = s
 	v.Interactive = true
 	f.tasks[n] = v
+	if f.programs == nil {
+		f.programs = make(map[string]string)
+	}
+	f.programs[n] = e
 	return nil
 }
 func (f *fakeWindowsTasks) start(n, s string) error {
 	f.calls = append(f.calls, "start "+n)
+	v := f.tasks[n]
+	v.Running = true
+	f.tasks[n] = v
+	if f.runningPrograms == nil {
+		f.runningPrograms = make(map[string]string)
+	}
+	f.runningPrograms[n] = f.programs[n]
 	return nil
 }
-func (f *fakeWindowsTasks) stop(n, s string) error { f.calls = append(f.calls, "stop "+n); return nil }
+func (f *fakeWindowsTasks) stop(n, s string) error {
+	f.calls = append(f.calls, "stop "+n)
+	v := f.tasks[n]
+	v.Running = false
+	f.tasks[n] = v
+	delete(f.runningPrograms, n)
+	return nil
+}
 func (f *fakeWindowsTasks) remove(n, s string) error {
 	f.calls = append(f.calls, "remove "+n)
 	delete(f.tasks, n)
@@ -79,14 +100,60 @@ func TestWindowsUserTaskSelection(t *testing.T) {
 					t.Fatal(c)
 				}
 			}
-			if tc.both {
-				for _, c := range f.calls {
-					if c == "start "+own || c == "start "+windowsTask {
-						t.Fatal("started another copy")
-					}
-				}
-			}
 		})
+	}
+}
+
+func TestWindowsUserInstallRenewsRunningTask(t *testing.T) {
+	const sid = "S-1-5-21-100-200-300-1001"
+	own, _ := windowsUserTaskName(sid)
+	for _, legacyOwn := range []bool{true, false} {
+		f := &fakeWindowsTasks{tasks: map[string]windowsTaskState{windowsTask: {Exists: true, SID: "S-1-5-21-9", Interactive: true, Running: true}, own: {Exists: true, SID: sid, Interactive: true, Running: true}}}
+		if legacyOwn {
+			f.tasks[windowsTask] = windowsTaskState{Exists: true, SID: sid, Interactive: true}
+		}
+		_, err := installWindowsUserTask(f, sid, "user", "new.exe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		selected := own
+		if legacyOwn {
+			selected = windowsTask
+		}
+		joined := strings.Join(f.calls, ",")
+		if !strings.Contains(joined, "stop "+own) || !strings.Contains(joined, "create "+selected+",start "+selected) {
+			t.Fatalf("renewal calls: %s", joined)
+		}
+		if !legacyOwn && strings.Contains(joined, "stop "+windowsTask+",") {
+			t.Fatalf("stopped another user's task: %s", joined)
+		}
+		if !f.tasks[selected].Running || f.runningPrograms[selected] != "new.exe" || (legacyOwn && f.tasks[own].Running) {
+			t.Fatalf("wrong running tasks: %+v", f.tasks)
+		}
+	}
+}
+
+func TestWindowsUserInstallPreflight(t *testing.T) {
+	const sid = "S-1-5-21-100-200-300-1001"
+	for _, force := range []bool{false, true} {
+		f := &fakeWindowsTasks{tasks: map[string]windowsTaskState{}}
+		called := false
+		_, err := installWindowsUserTaskWithPreflight(f, sid, "user", "new.exe", func(stop func() error) error {
+			called = true
+			var stopErr error
+			err := reconcileServiceRegistration(installOpts{Force: force}, func() bool { return true }, func(installOpts) { stopErr = stop() }, func(time.Duration) {})
+			if stopErr != nil {
+				return stopErr
+			}
+			return err
+		})
+		if !called || (err == nil) != force {
+			t.Fatalf("force=%v called=%v err=%v calls=%v", force, called, err, f.calls)
+		}
+		joined := strings.Join(f.calls, ",")
+		if strings.Contains(joined, "create ") != force {
+			t.Fatalf("force=%v calls=%s", force, joined)
+		}
 	}
 }
 

@@ -37,6 +37,8 @@ func TestServiceCommandHelper(t *testing.T) {
 	case strings.Contains(script, "Register-ScheduledTask"):
 		fmt.Fprintln(os.Stderr, "Register-ScheduledTask : Access is denied.")
 		os.Exit(1)
+	case strings.Contains(script, "ConvertTo-Json"):
+		fmt.Println(`{}`)
 	case strings.Contains(script, "Principal.UserId"):
 		fmt.Println(os.Getenv("OUTPOST_TEST_SERVICE_OWNER"))
 	case strings.Contains(script, "IsInRole"):
@@ -97,10 +99,8 @@ func TestWindowsServiceInstallDeniedSaysRunAsOwner(t *testing.T) {
 		opts  installOpts
 		owner string
 	}{
-		{"this user's task held by another account", installOpts{}, `EXAMPLE\Avery`},
 		{"system task held by another account", installOpts{System: true}, `EXAMPLE\Avery`},
 		{"elevated, system, for another account", installOpts{System: true, RunAs: `EXAMPLE\Avery`}, ""},
-		{"elevated, logon, for another account", installOpts{RunAs: `EXAMPLE\Avery`}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			registered := fakeServiceCommand(t, true, tt.owner)
@@ -117,5 +117,13 @@ func TestWindowsServiceInstallDeniedSaysRunAsOwner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWindowsUserServiceDeniedDoesNotSuggestElevation(t *testing.T) {
+	registered := fakeServiceCommand(t, true, `EXAMPLE\Avery`)
+	err := installService(installOpts{})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "access denied") || strings.Contains(strings.ToLower(err.Error()), "elevat") || *registered != 1 {
+		t.Fatalf("registered=%d err=%v", *registered, err)
 	}
 }

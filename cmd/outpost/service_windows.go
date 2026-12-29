@@ -57,32 +57,16 @@ func installService(opts installOpts) error {
 	if user == "" {
 		user = current
 	}
-	var body, kind string
 	if !opts.System {
 		return installWindowsPerUser(opts, self, current, user)
 	}
-	if opts.System {
-		body = renderWindowsStartupTask(self, user)
-		kind = "at boot"
-	} else {
-		body = renderWindowsLogonTask(self, user)
-		kind = "at logon"
-	}
+	body := renderWindowsStartupTask(self, user)
 	if opts.DryRun {
 		fmt.Printf("# %s -NoProfile -Command \"%s\"\n# (start now) %s -NoProfile -Command \"Start-ScheduledTask -TaskName '%s'\"\n", psExe, body, psExe, windowsTask)
 		return nil
 	}
 	if opts.System && !isWindowsAdmin() {
 		return fmt.Errorf("system service install needs Administrator — run in an elevated PowerShell:\n  %s", serviceElevatedRetry(self, user))
-	}
-	// An account that is not elevated can register a task only for itself; Task
-	// Scheduler would answer access denied. Say so before asking it, naming the
-	// account to run this as. --system is elevated by now, and an elevated
-	// administrator may register the service for another account (the way a
-	// standard user's system service gets installed), so that attempt is made
-	// and only Task Scheduler's own refusal is explained.
-	if !opts.System && !sameOSUser(user, current) && !isWindowsAdmin() {
-		return runAsDeniedError(user, current, postinstall.ShellCommand("windows", serviceInstallRetry(self, opts)))
 	}
 	if err := preflightTakeover(opts); err != nil {
 		return err
@@ -102,7 +86,7 @@ func installService(opts installOpts) error {
 	if err2 := startTask(); err2 != nil {
 		return fmt.Errorf("task registered but immediate start failed: %w", err2)
 	}
-	fmt.Printf("registered Task Scheduler task %q — runs `outpost supervisord` %s as %q (started now)\n", windowsTask, kind, user)
+	fmt.Printf("registered Task Scheduler task %q — runs `outpost supervisord` at boot as %q (started now)\n", windowsTask, user)
 	return nil
 }
 

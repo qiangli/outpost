@@ -61,31 +61,40 @@ func selectWindowsUserTask(tasks windowsUserTasks, sid string) (name, notice str
 	return own, notice, nil
 }
 func installWindowsUserTask(tasks windowsUserTasks, sid, user, exe string) (string, error) {
+	return installWindowsUserTaskWithPreflight(tasks, sid, user, exe, func(stop func() error) error { return stop() })
+}
+
+func installWindowsUserTaskWithPreflight(tasks windowsUserTasks, sid, user, exe string, preflight func(func() error) error) (string, error) {
 	name, notice, err := selectWindowsUserTask(tasks, sid)
 	if err != nil {
 		return notice, err
 	}
-	state, err := tasks.inspect(name)
+	own, _ := windowsUserTaskName(sid)
+	err = preflight(func() error {
+		for _, candidate := range []string{windowsTask, own} {
+			state, err := tasks.inspect(candidate)
+			if err != nil {
+				// An inaccessible legacy task may belong to someone else.
+				if candidate == windowsTask && name != windowsTask {
+					continue
+				}
+				return err
+			}
+			if state.Exists && state.Interactive && strings.EqualFold(state.SID, sid) && state.Running {
+				if err := tasks.stop(candidate, sid); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return notice, err
 	}
 	if err = tasks.create(name, sid, user, exe); err != nil {
 		return notice, err
 	}
-	if !state.Running {
-		// A second registration may already be running; do not start another copy.
-		if name == windowsTask {
-			own, _ := windowsUserTaskName(sid)
-			other, e := tasks.inspect(own)
-			if e != nil {
-				return notice, e
-			}
-			if other.Exists && other.Interactive && strings.EqualFold(other.SID, sid) && other.Running {
-				return notice, nil
-			}
-		}
-		err = tasks.start(name, sid)
-	}
+	err = tasks.start(name, sid)
 	return notice, err
 }
 
