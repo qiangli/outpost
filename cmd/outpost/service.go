@@ -404,6 +404,18 @@ func renderWindowsLogonTask(self, userID string) string {
 		psString(self), psString(userID), psString(userID), windowsTask)
 }
 
+// renderWindowsUserLogonTask creates the SID-scoped task disabled. It is
+// enabled only after any verified legacy registration has been retired.
+func renderWindowsUserLogonTask(self, userID, taskName string) string {
+	return fmt.Sprintf(
+		"$ErrorActionPreference = 'Stop'; $a = New-ScheduledTaskAction -Execute '%s' -Argument 'supervisord-user-service'; "+
+			"$t = @((New-ScheduledTaskTrigger -AtLogOn -User '%s'), "+windowsRestartTrigger+"); "+
+			"$p = New-ScheduledTaskPrincipal -UserId '%s' -LogonType Interactive -RunLevel Limited; "+
+			"$s = New-ScheduledTaskSettingsSet -Disable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); "+
+			"Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Principal $p -Settings $s",
+		psString(self), psString(userID), psString(userID), psString(taskName))
+}
+
 // ---- system (admin) renders — start at BOOT, run as the target user -------
 
 // renderLaunchDaemonPlist is the macOS LaunchDaemon plist (system, admin):
