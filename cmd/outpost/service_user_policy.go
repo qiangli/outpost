@@ -7,24 +7,17 @@ import (
 	"strings"
 )
 
-// windowsUserTasks is the narrow, injectable Task Scheduler boundary. Each
-// mutating implementation must recheck the task principal immediately before
-// changing it. The existing machine-wide task is never inferred to be ours.
 type windowsUserTasks interface {
 	inspect(name string) (windowsTaskState, error)
-	create(name, sid, user, exe, legacy string) error
-	disable(name, sid string) error
-	enable(name, sid string) error
+	create(name, sid, user, exe string) error
 	start(name, sid string) error
+	stop(name, sid string) error
 	remove(name, sid string) error
 }
-
 type windowsTaskState struct {
 	Exists      bool
 	SID         string
 	Interactive bool
-	Managed     bool
-	Enabled     bool
 	Running     bool
 }
 
@@ -36,73 +29,104 @@ func windowsUserTaskName(sid string) (string, error) {
 	}
 	return windowsTask + "-user-" + strings.ToUpper(sid), nil
 }
-
-// installWindowsUserTask keeps a running same-user legacy task alive while
-// switching future starts. The new task's action waits for that old task's
-// running instances before starting the new supervisor.
-func installWindowsUserTask(tasks windowsUserTasks, sid, user, exe string) (string, error) {
-	name, err := windowsUserTaskName(sid)
+func selectWindowsUserTask(tasks windowsUserTasks, sid string) (name, notice string, err error) {
+	own, err := windowsUserTaskName(sid)
 	if err != nil {
-		return "", err
-	}
-	own, err := tasks.inspect(name)
-	if err != nil {
-		return "", fmt.Errorf("cannot inspect your service: %w", err)
-	}
-	if own.Exists && (!strings.EqualFold(own.SID, sid) || !own.Interactive || !own.Managed) {
-		return "", fmt.Errorf("task %s is not your managed user service; it was left unchanged", name)
+		return "", "", err
 	}
 	legacy, legacyErr := tasks.inspect(windowsTask)
 	same := legacyErr == nil && legacy.Exists && legacy.Interactive && strings.EqualFold(legacy.SID, sid)
-	notice := ""
-	if legacyErr != nil {
-		notice = "The existing outpost task could not be inspected and was left unchanged."
-	} else if legacy.Exists && !same {
+	if same {
+		other, e := tasks.inspect(own)
+		if e != nil {
+			return "", "", fmt.Errorf("cannot inspect your other service: %w", e)
+		}
+		if other.Exists && other.Interactive && strings.EqualFold(other.SID, sid) {
+			notice = fmt.Sprintf("A second registration %q exists. Remove it with: outpost service uninstall --user --task-name %s", own, own)
+		}
+		return windowsTask, notice, nil
+	}
+	if legacyErr != nil || (legacy.Exists && legacy.SID == "") {
+		notice = "The existing outpost task could not be identified and was left unchanged."
+	} else if legacy.Exists {
 		notice = "The existing outpost task belongs to another user or is a system service; it was left unchanged."
 	}
-	if own.Exists && own.Enabled && same && legacy.Enabled {
-		return "", errors.New("both your old and new service tasks are enabled; both were left unchanged")
+	state, err := tasks.inspect(own)
+	if err != nil {
+		return "", notice, fmt.Errorf("cannot inspect your service: %w", err)
 	}
-	created := false
-	if !own.Exists {
-		if err := tasks.create(name, sid, user, exe, windowsTask); err != nil {
-			return "", err
-		}
-		created = true
+	if state.Exists && (!state.Interactive || !strings.EqualFold(state.SID, sid)) {
+		return "", notice, fmt.Errorf("task %s is not your user service; it was left unchanged", own)
 	}
-	legacyDisabled := false
-	rollback := func(cause error) error {
-		var failures []error
-		if legacyDisabled {
-			if err := tasks.enable(windowsTask, sid); err != nil {
-				failures = append(failures, fmt.Errorf("restore old service: %w", err))
+	return own, notice, nil
+}
+func installWindowsUserTask(tasks windowsUserTasks, sid, user, exe string) (string, error) {
+	name, notice, err := selectWindowsUserTask(tasks, sid)
+	if err != nil {
+		return notice, err
+	}
+	state, err := tasks.inspect(name)
+	if err != nil {
+		return notice, err
+	}
+	if err = tasks.create(name, sid, user, exe); err != nil {
+		return notice, err
+	}
+	if !state.Running {
+		// A second registration may already be running; do not start another copy.
+		if name == windowsTask {
+			own, _ := windowsUserTaskName(sid)
+			other, e := tasks.inspect(own)
+			if e != nil {
+				return notice, e
+			}
+			if other.Exists && other.Interactive && strings.EqualFold(other.SID, sid) && other.Running {
+				return notice, nil
 			}
 		}
-		if created {
-			if err := tasks.remove(name, sid); err != nil {
-				failures = append(failures, fmt.Errorf("remove new service: %w", err))
-			}
-		}
-		return errors.Join(append([]error{cause}, failures...)...)
+		err = tasks.start(name, sid)
 	}
-	if same && legacy.Enabled {
-		if err := tasks.disable(windowsTask, sid); err != nil {
-			return "", rollback(err)
+	return notice, err
+}
+
+func startWindowsUserTask(tasks windowsUserTasks, sid, name string) error {
+	if name == windowsTask {
+		own, _ := windowsUserTaskName(sid)
+		other, err := tasks.inspect(own)
+		if err != nil {
+			return err
 		}
-		legacyDisabled = true
-	}
-	if !own.Enabled {
-		if err := tasks.enable(name, sid); err != nil {
-			return "", rollback(err)
+		if other.Exists && other.Interactive && strings.EqualFold(other.SID, sid) && other.Running {
+			return errors.New("your other service registration is already running; no second copy was started")
 		}
 	}
-	if same && legacy.Running {
-		return "Your previous service is still running; the new task will take over after it stops.", nil
+	return tasks.start(name, sid)
+}
+
+func actOnWindowsUserTask(tasks windowsUserTasks, sid, action, explicit string) (name, notice string, state windowsTaskState, err error) {
+	name, notice, err = selectWindowsUserTask(tasks, sid)
+	if err != nil {
+		return
 	}
-	if !own.Running {
-		if err := tasks.start(name, sid); err != nil {
-			return "", rollback(err)
+	if explicit != "" {
+		own, _ := windowsUserTaskName(sid)
+		if action != "remove" || explicit != own {
+			err = errors.New("only your SID-named registration can be removed explicitly")
+			return
 		}
+		name = own
 	}
-	return notice, nil
+	switch action {
+	case "remove":
+		err = tasks.remove(name, sid)
+	case "start":
+		err = startWindowsUserTask(tasks, sid, name)
+	case "stop":
+		err = tasks.stop(name, sid)
+	case "status":
+		state, err = tasks.inspect(name)
+	default:
+		err = fmt.Errorf("unknown service action %q", action)
+	}
+	return
 }

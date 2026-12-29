@@ -58,6 +58,9 @@ func installService(opts installOpts) error {
 		user = current
 	}
 	var body, kind string
+	if !opts.System {
+		return installWindowsPerUser(opts, self, current, user)
+	}
 	if opts.System {
 		body = renderWindowsStartupTask(self, user)
 		kind = "at boot"
@@ -144,6 +147,9 @@ func removeManagedRegistrations(_ installOpts) {
 }
 
 func uninstallService(opts installOpts) error {
+	if !opts.System {
+		return windowsUserAction("remove", opts.TaskName)
+	}
 	if opts.System && !isWindowsAdmin() {
 		return fmt.Errorf("system service uninstall needs Administrator — re-run from an elevated prompt")
 	}
@@ -155,7 +161,10 @@ func uninstallService(opts installOpts) error {
 	return nil
 }
 
-func statusService(_ installOpts) error {
+func statusService(opts installOpts) error {
+	if !opts.System {
+		return windowsUserAction("status", "")
+	}
 	out, err := serviceCommand(schtasksExe, "/Query", "/TN", windowsTask).CombinedOutput()
 	if err != nil {
 		fmt.Printf("Task Scheduler task %q: not registered\n", windowsTask)

@@ -42,10 +42,11 @@ var (
 
 // installOpts carries the resolved install mode down into the platform code.
 type installOpts struct {
-	System bool   // true = boot-time system service running as RunAs; false = per-user
-	DryRun bool   // print the definition + commands, apply nothing
-	Force  bool   // install even if a daemon under a foreign launcher is still running
-	RunAs  string // OS user the system service runs as ("" = invoking non-root user)
+	System   bool   // true = boot-time system service running as RunAs; false = per-user
+	DryRun   bool   // print the definition + commands, apply nothing
+	Force    bool   // install even if a daemon under a foreign launcher is still running
+	TaskName string // explicit per-user registration to remove
+	RunAs    string // OS user the system service runs as ("" = invoking non-root user)
 }
 
 // userServiceManager is the small policy boundary used by pairing.  The
@@ -157,12 +158,15 @@ func deactivatePairedService() error {
 	return pairingServiceManager.Uninstall()
 }
 
+var addPlatformServiceCommands = func(*cobra.Command) {}
+
 func serviceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "service",
 		Short: "Register the outpost supervisor to start at boot and stay up (launchd/systemd/Task Scheduler)",
 	}
 	cmd.AddCommand(serviceInstallCmd(), serviceUninstallCmd(), serviceStatusCmd())
+	addPlatformServiceCommands(cmd)
 	return cmd
 }
 
@@ -233,14 +237,19 @@ create two managers fighting over the pidfile — pass --force to override.`,
 
 func serviceUninstallCmd() *cobra.Command {
 	var userMode bool
+	var taskName string
 	cmd := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Unregister the outpost supervisor service",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return uninstallService(installOpts{System: !userMode})
+			if taskName != "" && !userMode {
+				return fmt.Errorf("--task-name requires --user")
+			}
+			return uninstallService(installOpts{System: !userMode, TaskName: taskName})
 		},
 	}
 	cmd.Flags().BoolVar(&userMode, "user", false, "Uninstall the per-user registration instead of the system service")
+	cmd.Flags().StringVar(&taskName, "task-name", "", "Remove the named per-user registration (Windows)")
 	return cmd
 }
 
@@ -404,15 +413,13 @@ func renderWindowsLogonTask(self, userID string) string {
 		psString(self), psString(userID), psString(userID), windowsTask)
 }
 
-// renderWindowsUserLogonTask creates the SID-scoped task disabled. It is
-// enabled only after any verified legacy registration has been retired.
+// renderWindowsUserLogonTask registers a per-user task under the selected name.
 func renderWindowsUserLogonTask(self, userID, taskName string) string {
 	return fmt.Sprintf(
-		"$ErrorActionPreference = 'Stop'; $a = New-ScheduledTaskAction -Execute '%s' -Argument 'supervisord-user-service'; "+
+		"$ErrorActionPreference = 'Stop'; $a = New-ScheduledTaskAction -Execute '%s' -Argument 'supervisord'; "+
 			"$t = @((New-ScheduledTaskTrigger -AtLogOn -User '%s'), "+windowsRestartTrigger+"); "+
 			"$p = New-ScheduledTaskPrincipal -UserId '%s' -LogonType Interactive -RunLevel Limited; "+
-			"$s = New-ScheduledTaskSettingsSet -Disable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); "+
-			"Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Principal $p -Settings $s",
+			"Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Principal $p -Force",
 		psString(self), psString(userID), psString(userID), psString(taskName))
 }
 
