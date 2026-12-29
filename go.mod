@@ -22,8 +22,8 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/multiformats/go-multiaddr v0.16.0
 	github.com/pkg/sftp v1.13.13
-	github.com/qiangli/coreutils v0.0.0-20261225064100-1df64ee8fb6d
-	github.com/qiangli/yoke v0.0.0-20261227034042-cd49d0a5c169
+	github.com/qiangli/coreutils v0.0.0-20261227184248-bf5bb226857d
+	github.com/qiangli/yoke v0.0.0-20261229113230-acb259da4b69
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/samber/lo v1.53.0
@@ -121,6 +121,7 @@ require (
 	github.com/dgryski/go-farm v0.0.0-20240924180020-3414d57e47da // indirect
 	github.com/dgryski/go-groupvarint v0.0.0-20230630160417-2bfb7969fb3c // indirect
 	github.com/dhnt/dhnt v0.2.0-alpha.3.0.20260619230448-ddbed43582c0 // indirect
+	github.com/dhnt/fleet v0.0.0-20261229093723-3dde439d0ccf // indirect
 	github.com/dhowden/tag v0.0.0-20240417053706-3d75831295e8 // indirect
 	github.com/dsoprea/go-exif/v3 v3.0.1 // indirect
 	github.com/dsoprea/go-logging v0.0.0-20200710184922-b02d349568dd // indirect
@@ -284,11 +285,11 @@ require (
 	github.com/prometheus/common v0.67.5 // indirect
 	github.com/prometheus/procfs v0.20.1 // indirect
 	github.com/prometheus/statsd_exporter v0.29.0 // indirect
-	github.com/qiangli/bash v0.0.0-20261227004947-e60860c3060e // indirect
+	github.com/qiangli/bash v0.0.0-20261229085739-ea63272d798b // indirect
 	github.com/qiangli/bonsai v0.0.0-20261123172747-32d78887eb27 // indirect
 	github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be // indirect
 	github.com/qiangli/yamux v0.2.1-0.20261121101804-2fc3d8a5d2f2 // indirect
-	github.com/qiangli/yoke/pkg/core v0.0.0-20261226210835-0435cbe6a378 // indirect
+	github.com/qiangli/yoke/pkg/core v0.0.0-20261229113230-acb259da4b69 // indirect
 	github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261226210835-0435cbe6a378 // indirect
 	github.com/qiangli/yoke/pkg/provider v0.0.0-20261226210835-0435cbe6a378 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
@@ -421,3 +422,5 @@ replace github.com/go-git/go-billy/v5 => github.com/qiangli/yoke/external/go-bil
 replace github.com/libp2p/go-yamux/v5 => github.com/qiangli/yamux/v5 v5.0.1-0.20261121101804-2fc3d8a5d2f2
 
 replace github.com/gtsteffaniak/filebrowser/backend => github.com/qiangli/filebrowser-quantum/backend v0.0.0-20261226194652-6837a024c804
+
+replace github.com/go-git/go-git/v5 => github.com/qiangli/yoke/external/go-git v0.0.0-20261229113230-acb259da4b69
