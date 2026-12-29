@@ -329,7 +329,9 @@ func reconcileServiceRegistration(opts installOpts, running func() bool, remove 
 	}
 	return fmt.Errorf("an outpost daemon is already running (admin %s responding) under a launcher this command doesn't manage —\n"+
 		"a manual `outpost start`, an `outpost run` job, or a hand-written init entry.\n"+
-		"Stop it and disable that launcher first, then re-run; or pass --force to install anyway.\n"+
+		"If it is yours: stop it and disable that launcher first, then re-run; or pass --force to install anyway.\n"+
+		"If it belongs to another account of this computer: leave it running. A computer runs one outpost at a time,\n"+
+		"so ask its owner to share this computer with you (bashy kb show start-here).\n"+
 		"  macOS:   launchctl list | grep -i outpost\n"+
 		"  Linux:   systemctl --user list-units 'outpost*'; systemctl list-units 'outpost*'\n"+
 		"  Windows: schtasks /Query | findstr /i outpost", daemonAdminAddr())
