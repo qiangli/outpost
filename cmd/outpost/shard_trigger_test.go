@@ -172,6 +172,7 @@ func TestRunShardTriggerFallsBackToBashyEnginePort(t *testing.T) {
 // With no endpoint anywhere, the trigger refuses instead of serving a
 // guessed port.
 func TestRunShardTriggerWithoutEndpointRefuses(t *testing.T) {
+	noHostOllama(t)
 	t.Setenv("OLLAMA_HOST", "")
 	t.Setenv("BASHY_OLLAMA_PORT", "0")
 	resolvePort := func() (int, error) { return resolveShardAPIPort(nil) }
@@ -217,6 +218,7 @@ func TestResolveShardAPIPortUnitTargetWins(t *testing.T) {
 }
 
 func TestResolveShardAPIPortWithoutEndpoint(t *testing.T) {
+	noHostOllama(t)
 	t.Setenv("OLLAMA_HOST", "")
 	t.Setenv("BASHY_OLLAMA_PORT", "0")
 	if _, err := resolveShardAPIPort(nil); err == nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -81,6 +82,7 @@ func TestResolveShardOllamaURLPreservesHostOverrideWhenNothingAnswers(t *testing
 // With no override, unit or stable engine, an implicit 11434 would silently
 // route to the wrong daemon. Provisioning must report the missing endpoint.
 func TestResolveShardOllamaURLWithoutEndpoint(t *testing.T) {
+	noHostOllama(t)
 	t.Setenv("OLLAMA_HOST", "")
 	t.Setenv("BASHY_OLLAMA_PORT", "0")
 	if got := resolveShardOllamaURL("", nil); got != "" {
@@ -130,4 +132,20 @@ func TestEnsureModelPullsThroughResolvedURL(t *testing.T) {
 	if !strings.Contains(err.Error(), "manifest") {
 		t.Errorf("provision error = %v, want the manifest-resolution failure after a successful pull", err)
 	}
+}
+
+// denyOllamaTransport makes the no-endpoint cases independent of local daemons.
+type denyOllamaTransport struct{ next http.RoundTripper }
+
+func (d denyOllamaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host == "127.0.0.1:11434" || req.URL.Host == "localhost:11434" {
+		return nil, errors.New("test: no local Ollama")
+	}
+	return d.next.RoundTrip(req)
+}
+func noHostOllama(t *testing.T) {
+	t.Helper()
+	previous := http.DefaultTransport
+	http.DefaultTransport = denyOllamaTransport{next: previous}
+	t.Cleanup(func() { http.DefaultTransport = previous })
 }
