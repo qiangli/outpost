@@ -377,18 +377,50 @@ func TestOllamaCapabilityPublishesTheLLMMount(t *testing.T) {
 	}
 }
 
-func TestOllamaCapabilityRefusesWithoutADaemon(t *testing.T) {
-	cap := &ollamaCapability{
-		Apps:   agent.NewAppRegistry(),
-		Detect: func() agent.BuiltinTarget { return agent.BuiltinTarget{} },
+// A host with no Ollama is healthy: the unit rests with the reason, publishes
+// nothing, comes up by itself once a daemon runs, and rests again when that
+// daemon is gone.
+func TestOllamaAbsentDaemonRestsThenActivates(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"models":[]}`))
+	}))
+	defer daemon.Close()
+	ctx := context.Background()
+	target := agent.BuiltinTarget{}
+	apps := agent.NewAppRegistry()
+	cap := &ollamaCapability{Apps: apps, Detect: func() agent.BuiltinTarget { return target }}
+
+	rests := func(when string) {
+		t.Helper()
+		if r := cap.Unavailable(); !service.IsUnavailableReason(r) || !strings.Contains(r, "settings.url") {
+			t.Errorf("%s: reason = %q, want an unavailable reason that names the override", when, r)
+		}
+		if apps.LookupTarget(agent.BuiltinOllama) != nil || cap.Target() != "" {
+			t.Errorf("%s: the mount is published with no daemon", when)
+		}
 	}
-	err := cap.Activate(context.Background(), cfgOf("ollama", nil))
-	if err == nil {
-		t.Fatal("an undetected Ollama must refuse activation")
+	if err := cap.Activate(ctx, cfgOf("ollama", nil)); err != nil {
+		t.Fatalf("an absent daemon must not fail activation: %v", err)
 	}
-	if !strings.Contains(err.Error(), "settings.url") {
-		t.Errorf("the refusal does not name the operator's override: %v", err)
+	rests("at start")
+	if err := cap.Health(ctx); err != nil {
+		t.Errorf("Health while absent must not fail: %v", err)
 	}
+	rests("after a probe")
+
+	target = agent.BuiltinTarget{Available: true, URL: daemon.URL}
+	if err := cap.Health(ctx); err != nil {
+		t.Fatalf("Health after the daemon appeared: %v", err)
+	}
+	if cap.Unavailable() != "" || cap.Target() != daemon.URL {
+		t.Fatalf("not activated: reason=%q target=%q", cap.Unavailable(), cap.Target())
+	}
+
+	target = agent.BuiltinTarget{}
+	if err := cap.Activate(ctx, cfgOf("ollama", nil)); err != nil {
+		t.Fatalf("activation after the daemon left: %v", err)
+	}
+	rests("after the daemon left")
 }
 
 // The pool is a strict extension of the proxy: enabling it while the proxy

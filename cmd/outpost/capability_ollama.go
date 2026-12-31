@@ -42,6 +42,7 @@ type ollamaCapability struct {
 	Apps   *agent.AppRegistry
 	Detect func() agent.BuiltinTarget
 
+	idleState
 	mu  sync.Mutex
 	url string
 	svc *ollama.Service
@@ -75,11 +76,19 @@ func (c *ollamaCapability) Status() (ollama.PoolStatus, bool) {
 	return svc.Status(), true
 }
 
+// Activate registers the mount. A host with no Ollama daemon is not a
+// failure: the capability goes idle (nothing published, reason in
+// Unavailable) and Health looks again until a daemon appears.
 func (c *ollamaCapability) Activate(ctx context.Context, cfg service.Config) error {
 	if c.Apps == nil {
 		return fmt.Errorf("ollama: no app registry on this host")
 	}
 	base, err := c.resolve(cfg)
+	if isAbsent(err) {
+		c.withdraw()
+		c.set("ollama", cfg, err.Error())
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -97,9 +106,8 @@ func (c *ollamaCapability) Activate(ctx context.Context, cfg service.Config) err
 	// Withdraw first: AddIntercept APPENDS, so re-activating over a live
 	// registration would mount a second /_pool/capacity handler on every
 	// Configure pass. Unregister is what clears a name's intercepts.
-	if err := c.Deactivate(ctx); err != nil {
-		return err
-	}
+	c.withdraw()
+	c.clear()
 	if err := c.Apps.RegisterFromConfig(conf.AppConfig{
 		Name: agent.BuiltinOllama, Scheme: u.Scheme, Host: u.Hostname(), Port: port,
 		Role: "admin", Enabled: true,
@@ -128,6 +136,13 @@ func (c *ollamaCapability) Configure(ctx context.Context, cfg service.Config) er
 }
 
 func (c *ollamaCapability) Deactivate(context.Context) error {
+	c.clear()
+	c.withdraw()
+	return nil
+}
+
+// withdraw takes the mount down, if it is up.
+func (c *ollamaCapability) withdraw() {
 	c.mu.Lock()
 	had := c.url != ""
 	c.url, c.svc = "", nil
@@ -136,13 +151,15 @@ func (c *ollamaCapability) Deactivate(context.Context) error {
 		c.Apps.SetProxyWrap(agent.BuiltinOllama, nil)
 		c.Apps.Unregister(agent.BuiltinOllama)
 	}
-	return nil
 }
 
 // Health asks the daemon for its model list. A daemon the operator stopped
 // takes the mount's route and the `llm` advertisement with it, instead of
 // leaving cloudbox routing inference at a host that cannot serve it.
 func (c *ollamaCapability) Health(ctx context.Context) error {
+	if cfg, idle := c.pending(); idle {
+		return c.Activate(ctx, cfg)
+	}
 	base := c.Target()
 	if base == "" {
 		return fmt.Errorf("ollama: not activated")
@@ -165,8 +182,8 @@ func (c *ollamaCapability) Health(ctx context.Context) error {
 }
 
 // resolve picks the daemon URL: an operator-declared one, else what the
-// detector found. A refusal names the probe so an enabled unit on a host
-// with no Ollama reports why.
+// detector found. An absent daemon is an absentError that names the probe, so
+// an enabled unit on a host with no Ollama rests and reports why.
 func (c *ollamaCapability) resolve(cfg service.Config) (string, error) {
 	if explicit := firstNonEmpty(setting(cfg, "url"), cfg.Env["OLLAMA_HOST"]); explicit != "" {
 		return explicit, nil
@@ -177,7 +194,7 @@ func (c *ollamaCapability) resolve(cfg service.Config) (string, error) {
 	}
 	bt := detect()
 	if !bt.Available || bt.URL == "" {
-		return "", fmt.Errorf("ollama: no Ollama daemon detected (tried %s) — start it, or set `settings.url`", firstNonEmpty(bt.URL, ollama.DefaultURL))
+		return "", newAbsent("unavailable: no Ollama daemon detected (tried %s) — start it, or set `settings.url`", firstNonEmpty(bt.URL, ollama.DefaultURL))
 	}
 	return bt.URL, nil
 }
