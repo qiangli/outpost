@@ -509,3 +509,41 @@ func TestAttachedTodayStopsWithDaemon(t *testing.T) {
 		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }
+
+// The default runner must not exec bashy by bare name: a service-started
+// outpost has the service manager's PATH, which omits the user's install
+// dir. It resolves the paired bashy the way the rest of the daemon does.
+func TestDefaultRunnerResolvesBashyNotByName(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	script := "#!/bin/sh\nprintf done > " + marker + "\n"
+	bin := filepath.Join(dir, "bashy")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OUTPOST_BASHY_BIN", bin)
+	w := &Waiter{}
+	w.defaults()
+	if err := w.Runner(context.Background(), "bashy", "inbox", "--json"); err != nil {
+		t.Fatalf("Runner: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("runner did not exec the resolved bashy")
+	}
+}
+
+// Bashy nowhere on a narrow PATH: the runner fails loudly with the real fix
+// instead of exec's bare "not found in $PATH".
+func TestDefaultRunnerBashyMissingNamesTheFix(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OUTPOST_BASHY_BIN", "")
+	w := &Waiter{}
+	w.defaults()
+	err := w.Runner(context.Background(), "bashy", "today", "push")
+	if err == nil || !strings.Contains(err.Error(), "bashy executable missing") {
+		t.Fatalf("err = %v; want the loud missing-bashy error", err)
+	}
+}

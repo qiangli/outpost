@@ -11,12 +11,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/qiangli/outpost/internal/bashypath"
+	"github.com/qiangli/yoke/pkg/binmgr"
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
@@ -107,7 +108,18 @@ func (w *Waiter) defaults() {
 	}
 	if w.Runner == nil {
 		w.Runner = func(ctx context.Context, name string, args ...string) error {
-			cmd := exec.CommandContext(ctx, name, args...)
+			// The daemon's PATH is often the service manager's, which omits
+			// the user's install dir, so bashy is resolved the way the rest
+			// of the daemon pairs it — never by bare name on PATH alone.
+			bin := name
+			if strings.EqualFold(name, "bashy") || strings.EqualFold(name, "bashy.exe") {
+				resolved, _, err := bashypath.Find(nil)
+				if err != nil {
+					return err
+				}
+				bin = resolved
+			}
+			cmd := binmgr.Command(ctx, bin, args...)
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
 			return cmd.Run()
