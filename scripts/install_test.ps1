@@ -167,16 +167,16 @@ try {
     Expect-Out 'bashy output:'
     Expect-Out 'Fix: resolve the cause shown in the bashy output, then re-run: & ([scriptblock]::Create((irm https://dhnt.io/install.ps1)))'
 
-    # Another user's running outpost is named (user, version, port) with the one
-    # command that removes it, and is left alone: this user's install succeeds.
+    # Another user's outpost is left alone, without removal commands or details.
     Reset-Fixture
     $other = Join-Path $fixture 'other\outpost.exe'
     $global:extraProcesses = @([pscustomobject]@{ ProcessId = 424242; Name = 'outpost.exe'; ExecutablePath = $other
         CommandLine = "`"$other`" start --admin-addr 127.0.0.1:18888"; FakeOwner = 'avery' })
     if (-not (Invoke-Install @())) { Fail "another user's outpost failed this user's install" }
-    Expect-Out "Another user's outpost is on this computer. It was left alone:"
-    Expect-Out "  user PC\avery: outpost v1.0.0-rc.35, running (pid 424242), admin port 18888, $other"
-    Expect-Out "  To remove it, in an elevated PowerShell: Stop-Process -Id 424242 -Force; Remove-Item -LiteralPath '$other' -Force"
+    Expect-Out "Another user's outpost is on this computer. It was left alone."
+    Expect-Out "This does not affect your installation."
+    Expect-Out "Only that person or the computer's administrator should arrange its removal."
+    if ($script:out -match "Stop-Process|Unregister-ScheduledTask|Remove-Item|To remove it") { Fail "removal commands printed" }
     Expect-Out 'Installed outpost v2.0.0.'
     if (-not (Test-Path -LiteralPath $other)) { Fail "another user's outpost was removed" }
 

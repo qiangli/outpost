@@ -207,16 +207,16 @@ expect_out 'The previous outpost a32ccba is back in place.'
 [ "$("$exe" version)" = "$old_line" ]
 [ "$(running)" = 1 ] || fail 'the old outpost was not restarted'
 
-# Another user's running outpost is named (user, version, port) with the one
-# command that removes it, and is left alone: this user's install succeeds.
+# Another user's outpost is left alone, without removal commands or details.
 fresh
 fake_outpost "$fixture/other/outpost" 'outpost v1.0.0-rc.35 (1da616e, 2026-10-01)'
 printf '2000 4242 %s supervisord\n2000 4243 %s start --admin-addr 127.0.0.1:18888\n' \
     "$fixture/other/outpost" "$fixture/other/outpost" >"$fixture/ps-extra"
 run_install || fail "another user's outpost failed this user's install"
-expect_out "Another user's outpost is on this computer. It was left alone:"
-expect_out "  user avery: outpost v1.0.0-rc.35, running (pid 4242 4243), admin port 18888, $fixture/other/outpost"
-expect_out "  To remove it: sudo kill 4242 4243 && sudo rm -f -- '$fixture/other/outpost'"
+expect_out "Another user's outpost is on this computer. It was left alone."
+expect_out "This does not affect your installation."
+expect_out "Only that person or the computer's administrator should arrange its removal."
+case "$(cat "$fixture/out")" in *"sudo kill"*|*"sudo rm"*|*"To remove it:"*) fail "removal commands printed" ;; esac
 expect_out 'Installed outpost v2.0.0.'
 [ "$(cat "$fixture/calls")" = "$install_call" ]
 [ -x "$fixture/other/outpost" ]
@@ -234,6 +234,7 @@ chmod +x "$installer"
 real_ls=$(command -v ls)
 cat >"$fixture/bin/ls" <<EOF
 #!/bin/sh
+printf '%s\n' "\$*" >>"$fixture/ls-log"
 case "\$1" in -ln) echo "-rwxr-xr-x 1 2000 2000 1 file" ;; *) exec "$real_ls" "\$@" ;; esac
 EOF
 cp "$fixture/checksums.txt" "$fixture/checksums.one"
@@ -247,10 +248,11 @@ EOF
     [ "$other" = "$asset" ] || cp "$fixture/$asset" "$fixture/$other"
     printf '%s  %s\n' "${checksum%% *}" "$other" >"$fixture/checksums.txt"
     fresh
+    : >"$fixture/ls-log"
     run_install || fail "install on $system failed"
     if [ "$system" = Linux ]; then
-        expect_out "$fixture/homes/avery/.local/bin/outpost"
-    elif grep -qF "$fixture/homes" "$fixture/out"; then
+        grep -qF "$fixture/homes/avery/.local/bin/outpost" "$fixture/ls-log" || fail 'Linux did not inspect /home fixture'
+    elif grep -qF "$fixture/homes" "$fixture/ls-log"; then
         fail 'the installer searched /home on macOS'
     fi
 done

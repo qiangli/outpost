@@ -287,7 +287,7 @@ try {
     $expected = ($matches[0] -split '\s+')[0]
     if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'archive sha256 mismatch' }
     Expand-Archive $archive -DestinationPath $temp
-    # Another user's outpost: name it, leave it alone, say how to remove it.
+    # Another user's outpost belongs to that user; leave it alone.
     function Show-OtherOutpost {
         $ErrorActionPreference = 'Continue'
         $found = @(Get-OutpostProcess | Where-Object { $_.Name -eq 'outpost.exe' -and $_.User -ne $me } | ForEach-Object {
@@ -309,24 +309,9 @@ try {
             $found += [pscustomobject]@{ User = $name; Id = 0; Path = $file.FullName; Port = '' }
         }
         if ($found.Count -eq 0) { return }
-        Write-Host "Another user's outpost is on this computer. It was left alone:"
-        foreach ($group in @($found | Group-Object User)) {
-            $name = if ($group.Name) { $group.Name } else { 'another user (Windows shows the name only to an Administrator)' }
-            $ids = @($group.Group | Where-Object { $_.Id } | ForEach-Object { $_.Id })
-            $path = [string]($group.Group | Where-Object { $_.Path } | Select-Object -First 1).Path
-            $port = [string]($group.Group | Where-Object { $_.Port } | Select-Object -First 1).Port
-            $version = if ($path -and (Test-Path -LiteralPath $path)) { Get-OutpostVersion $path } else { 'unknown' }
-            $state = 'not running'
-            $remove = @()
-            if ($ids.Count -gt 0) {
-                $state = 'running (pid ' + ($ids -join ' ') + '), admin port ' + $(if ($port) { $port } else { "$adminPort (the default)" })
-                $remove += 'Stop-Process -Id ' + ($ids -join ',') + ' -Force'
-            }
-            if ($path) { $remove += 'Remove-Item -LiteralPath ' + (Get-Quoted $path) + ' -Force' }
-            elseif (-not (Get-ScheduledTask -TaskName 'outpost' -ErrorAction SilentlyContinue)) { $remove += "Unregister-ScheduledTask -TaskName outpost -Confirm:`$false" }
-            Write-Host ('  user {0}: outpost {1}, {2}{3}' -f $name, $version, $state, $(if ($path) { ", $path" } else { '' }))
-            Write-Host ('  To remove it, in an elevated PowerShell: ' + ($remove -join '; '))
-        }
+        Write-Host "Another user's outpost is on this computer. It was left alone."
+        Write-Host "This does not affect your installation."
+        Write-Host "Only that person or the computer's administrator should arrange its removal."
     }
     Show-OtherOutpost
 

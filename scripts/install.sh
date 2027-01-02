@@ -204,7 +204,7 @@ start_outpost() {
     wait_until 15 is_running
 }
 
-# Another user's outpost: name it, leave it alone, say how to remove it.
+# Another user's outpost belongs to that user; leave it alone.
 report_other_users() {
     others=$tmpdir/others
     : >"$others"
@@ -226,24 +226,9 @@ report_other_users() {
         printf '%s\t\t\t%s\n' "$uid" "$file" >>"$others"
     done
     [ -s "$others" ] || return 0
-    echo "Another user's outpost is on this computer. It was left alone:"
-    cut -f1 "$others" | sort -u | while read -r uid; do
-        user=$(id -un "$uid" 2>/dev/null || echo "uid $uid")
-        pids=$(awk -F'\t' -v u="$uid" '$1==u && $2!="" {printf "%s ", $2}' "$others")
-        port=$(awk -F'\t' -v u="$uid" '$1==u && $3!="" {print $3; exit}' "$others")
-        path=$(awk -F'\t' -v u="$uid" '$1==u && $4!="" {print $4; exit}' "$others")
-        version=unknown
-        if [ -n "$path" ] && [ -x "$path" ]; then version=$(outpost_version "$path"); fi
-        state='not running'
-        remove=
-        if [ -n "$pids" ]; then
-            state="running (pid ${pids% }), admin port ${port:-${admin_addr##*:} (the default)}"
-            remove="sudo kill ${pids% }"
-        fi
-        if [ -n "$path" ]; then remove="${remove:+$remove && }sudo rm -f -- $(quote "$path")"; fi
-        printf '  user %s: outpost %s, %s%s\n' "$user" "$version" "$state" "${path:+, $path}"
-        printf '  To remove it: %s\n' "$remove"
-    done
+    echo "Another user's outpost is on this computer. It was left alone."
+    echo "This does not affect your installation."
+    echo "Only that person or the computer's administrator should arrange its removal."
 }
 owner_uid() { ls -ln -- "$1" 2>/dev/null | awk '{print $3; exit}'; }
 report_other_users || :
