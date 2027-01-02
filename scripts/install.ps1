@@ -310,7 +310,6 @@ try {
         }
         if ($found.Count -eq 0) { return }
         Write-Host "Another user's outpost is on this computer. It was left alone."
-        Write-Host "This does not affect your installation."
         Write-Host "Only that person or the computer's administrator should arrange its removal."
     }
     Show-OtherOutpost

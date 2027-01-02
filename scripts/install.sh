@@ -227,7 +227,6 @@ report_other_users() {
     done
     [ -s "$others" ] || return 0
     echo "Another user's outpost is on this computer. It was left alone."
-    echo "This does not affect your installation."
     echo "Only that person or the computer's administrator should arrange its removal."
 }
 owner_uid() { ls -ln -- "$1" 2>/dev/null | awk '{print $3; exit}'; }

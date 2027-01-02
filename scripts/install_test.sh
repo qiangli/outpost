@@ -214,9 +214,8 @@ printf '2000 4242 %s supervisord\n2000 4243 %s start --admin-addr 127.0.0.1:1888
     "$fixture/other/outpost" "$fixture/other/outpost" >"$fixture/ps-extra"
 run_install || fail "another user's outpost failed this user's install"
 expect_out "Another user's outpost is on this computer. It was left alone."
-expect_out "This does not affect your installation."
 expect_out "Only that person or the computer's administrator should arrange its removal."
-case "$(cat "$fixture/out")" in *"sudo kill"*|*"sudo rm"*|*"To remove it:"*) fail "removal commands printed" ;; esac
+case "$(cat "$fixture/out")" in *"sudo kill"*|*"sudo rm"*|*"To remove it:"*|*"does not affect your installation"*) fail "removal commands printed" ;; esac
 expect_out 'Installed outpost v2.0.0.'
 [ "$(cat "$fixture/calls")" = "$install_call" ]
 [ -x "$fixture/other/outpost" ]

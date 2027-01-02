@@ -174,9 +174,8 @@ try {
         CommandLine = "`"$other`" start --admin-addr 127.0.0.1:18888"; FakeOwner = 'avery' })
     if (-not (Invoke-Install @())) { Fail "another user's outpost failed this user's install" }
     Expect-Out "Another user's outpost is on this computer. It was left alone."
-    Expect-Out "This does not affect your installation."
     Expect-Out "Only that person or the computer's administrator should arrange its removal."
-    if ($script:out -match "Stop-Process|Unregister-ScheduledTask|Remove-Item|To remove it") { Fail "removal commands printed" }
+    if ($script:out -match "Stop-Process|Unregister-ScheduledTask|Remove-Item|To remove it|does not affect your installation") { Fail "removal commands printed" }
     Expect-Out 'Installed outpost v2.0.0.'
     if (-not (Test-Path -LiteralPath $other)) { Fail "another user's outpost was removed" }
 
